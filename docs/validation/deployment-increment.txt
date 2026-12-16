@@ -1,0 +1,4 @@
+Executed: shell syntax check scripts/backup/database.sh (passed).
+Executed: PHP money smoke tests (5 passed: tax, inclusive, round, negative, format).
+Executed: Compose YAML parse using PyYAML (passed; not Docker schema validation).
+Docker, Composer and PHP database drivers unavailable. Container builds, migrations, backup execution, TLS, and end-to-end tests not run.

@@ -1,0 +1,619 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\CashMovement;
+use App\Models\CashRegister;
+use App\Models\CashSession;
+use App\Models\GiftCard;
+use App\Models\Invoice;
+use App\Models\InvoiceLine;
+use App\Models\LedgerEntry;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Payment;
+use App\Models\Refund;
+use App\Models\User;
+use App\Support\DomainException;
+use App\Support\Money;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+final class BillingService
+{
+    public function __construct(
+        private readonly SequenceService $sequences,
+        private readonly AuditLogger $audit,
+        private readonly TableState $tables,
+        private readonly InventoryService $inventory,
+        private readonly SettingStore $settings,
+    ) {}
+
+    public function openForOrder(Order $order, ?User $actor = null, ?string $label = null): Invoice
+    {
+        return DB::transaction(function () use ($order, $actor, $label) {
+            $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $existing = Invoice::withoutGlobalScopes()
+                ->where('order_id', $locked->id)
+                ->where('status', '!=', 'void')
+                ->first();
+            if ($existing) {
+                return $existing->load('lines', 'payments');
+            }
+            if (in_array($locked->status, ['cancelled', 'held'], true)) {
+                throw new DomainException('This order cannot be billed yet.');
+            }
+
+            return $this->makeInvoice($locked, $label ?? 'Table', (int) $locked->subtotal_minor, (int) $locked->discount_minor, (int) $locked->service_minor, (int) $locked->tax_minor, (int) $locked->delivery_fee_minor, (int) $locked->total_minor, $locked->items()->where('status', '!=', 'cancelled')->get(), $actor);
+        });
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $parts
+     * @return list<Invoice>
+     */
+    public function split(Order $order, string $mode, array $parts, ?User $actor = null): array
+    {
+        return DB::transaction(function () use ($order, $mode, $parts, $actor) {
+            $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $existing = Invoice::withoutGlobalScopes()->where('order_id', $locked->id)->where('status', '!=', 'void')->get();
+            if ($existing->contains(fn (Invoice $invoice) => (int) $invoice->paid_minor > 0 || $invoice->finalized_at)) {
+                throw new DomainException('This bill already has payments and cannot be split.');
+            }
+            foreach ($existing as $invoice) {
+                $invoice->status = 'void';
+                $invoice->voided_at = now();
+                $invoice->save();
+            }
+
+            $items = OrderItem::withoutGlobalScopes()->where('order_id', $locked->id)->where('status', '!=', 'cancelled')->get();
+            $groups = $this->groups($locked, $mode, $parts, $items);
+            $weights = [];
+            foreach ($groups as $index => $group) {
+                $weights[$index] = max(1, (int) $group['weight']);
+            }
+            $discount = $this->allocate((int) $locked->discount_minor, $weights);
+            $service = $this->allocate((int) $locked->service_minor, $weights);
+            $tax = $this->allocate((int) $locked->tax_minor, $weights);
+            $delivery = $this->allocate((int) $locked->delivery_fee_minor, $weights);
+            $totals = $this->allocate((int) $locked->total_minor, $weights);
+            $invoices = [];
+            $last = array_key_last($groups);
+            $used = 0;
+            foreach ($groups as $index => $group) {
+                $total = $index === $last ? (int) $locked->total_minor - $used : $totals[$index];
+                $used += $total;
+                $subtotal = $total - $tax[$index] - $service[$index] - $delivery[$index] + $discount[$index];
+                $invoices[] = $this->makeInvoice(
+                    $locked,
+                    (string) $group['label'],
+                    max(0, $subtotal),
+                    $discount[$index],
+                    $service[$index],
+                    $tax[$index],
+                    $delivery[$index],
+                    $total,
+                    $group['items'],
+                    $actor,
+                );
+            }
+            $this->audit->log((int) $locked->restaurant_id, $actor?->id, 'invoice.split', 'order', (int) $locked->id, ['mode' => $mode, 'parts' => count($invoices)]);
+            if ($locked->dining_table_id) {
+                $this->tables->sync((int) $locked->dining_table_id);
+            }
+
+            return $invoices;
+        });
+    }
+
+    /** @param  array<string, mixed>  $input */
+    public function pay(Invoice $invoice, array $input, User $actor): Payment
+    {
+        return DB::transaction(function () use ($invoice, $input, $actor) {
+            $locked = Invoice::withoutGlobalScopes()->whereKey($invoice->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status === 'void' || $locked->finalized_at) {
+                throw new DomainException('This invoice is closed.');
+            }
+            $key = isset($input['idempotency_key']) ? (string) $input['idempotency_key'] : null;
+            if ($key) {
+                $existing = Payment::withoutGlobalScopes()
+                    ->where('restaurant_id', $locked->restaurant_id)
+                    ->where('idempotency_key', $key)
+                    ->first();
+                if ($existing) {
+                    return $existing;
+                }
+            }
+
+            $method = (string) ($input['method'] ?? '');
+            if (! in_array($method, ['cash', 'card', 'debit_card', 'raast', 'bank', 'wallet', 'gift_card', 'account'], true)) {
+                throw new DomainException('Unknown payment method.');
+            }
+            $amount = (int) ($input['amount_minor'] ?? 0);
+            $due = (int) $locked->total_minor - (int) $locked->paid_minor;
+            if ($amount < 1 || $amount > $due) {
+                throw new DomainException('Payment amount must be between 1 and the balance due.');
+            }
+            $tendered = isset($input['tendered_minor']) ? (int) $input['tendered_minor'] : null;
+            $change = 0;
+            if ($method === 'cash') {
+                if ($tendered === null || $tendered < $amount) {
+                    throw new DomainException('Cash received is less than the amount to record.');
+                }
+                $change = $tendered - $amount;
+                $session = $this->openSession((int) $locked->branch_id, (int) $actor->id);
+            } else {
+                $session = null;
+            }
+            if (in_array($method, ['card', 'debit_card', 'raast', 'bank', 'wallet'], true) && empty($input['reference'])) {
+                throw new DomainException('A reference is required for this payment method.');
+            }
+
+            $gift = null;
+            if ($method === 'gift_card') {
+                $gift = $this->lockGiftCard((int) $locked->restaurant_id, (string) ($input['code'] ?? ''));
+                if ((int) $gift->balance_minor < $amount) {
+                    throw new DomainException('Gift card balance is not enough.');
+                }
+            }
+
+            $immediate = in_array($method, ['cash', 'gift_card'], true) || ($method === 'account' && $actor->hasPermission('payments.verify'));
+            $payment = Payment::withoutGlobalScopes()->create([
+                'restaurant_id' => $locked->restaurant_id,
+                'branch_id' => $locked->branch_id,
+                'invoice_id' => $locked->id,
+                'cash_session_id' => $session?->id,
+                'method' => $method,
+                'status' => $immediate ? 'verified' : 'pending_verification',
+                'amount_minor' => $amount,
+                'tendered_minor' => $tendered,
+                'change_minor' => $change,
+                'reference' => $input['reference'] ?? null,
+                'gift_card_id' => $gift?->id,
+                'recorded_by' => $actor->id,
+                'verified_by' => $immediate ? $actor->id : null,
+                'verified_at' => $immediate ? now() : null,
+                'idempotency_key' => $key,
+            ]);
+
+            if ($immediate) {
+                if ($gift) {
+                    $gift->balance_minor = (int) $gift->balance_minor - $amount;
+                    $gift->save();
+                }
+                $this->postPayment($payment, $locked);
+                if ($method === 'cash' && $session) {
+                    CashMovement::query()->create([
+                        'cash_session_id' => $session->id,
+                        'type' => 'sale',
+                        'amount_minor' => $amount,
+                        'payment_id' => $payment->id,
+                        'user_id' => $actor->id,
+                    ]);
+                }
+                $this->refreshPaid($locked);
+            }
+            $this->audit->log((int) $locked->restaurant_id, $actor->id, 'payment.recorded', 'payment', (int) $payment->id, ['method' => $method, 'status' => $payment->status]);
+
+            return $payment->fresh();
+        });
+    }
+
+    public function verify(Payment $payment, User $actor): Payment
+    {
+        return DB::transaction(function () use ($payment, $actor) {
+            $locked = Payment::withoutGlobalScopes()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status === 'verified') {
+                return $locked;
+            }
+            if ($locked->status !== 'pending_verification') {
+                throw new DomainException('This payment cannot be verified.');
+            }
+            $invoice = Invoice::withoutGlobalScopes()->whereKey($locked->invoice_id)->lockForUpdate()->firstOrFail();
+            if ($locked->gift_card_id) {
+                $gift = GiftCard::withoutGlobalScopes()->whereKey($locked->gift_card_id)->lockForUpdate()->firstOrFail();
+                if ((int) $gift->balance_minor < (int) $locked->amount_minor) {
+                    throw new DomainException('Gift card balance is not enough.');
+                }
+                $gift->balance_minor = (int) $gift->balance_minor - (int) $locked->amount_minor;
+                $gift->save();
+            }
+            $locked->status = 'verified';
+            $locked->verified_by = $actor->id;
+            $locked->verified_at = now();
+            $locked->save();
+            $this->postPayment($locked, $invoice);
+            $this->refreshPaid($invoice);
+            $this->audit->log((int) $locked->restaurant_id, $actor->id, 'payment.verified', 'payment', (int) $locked->id, []);
+
+            return $locked;
+        });
+    }
+
+    /** @param  array<string, mixed>  $input */
+    public function refund(Payment $payment, array $input, User $actor): Refund
+    {
+        return DB::transaction(function () use ($payment, $input, $actor) {
+            $locked = Payment::withoutGlobalScopes()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status !== 'verified') {
+                throw new DomainException('Only a verified payment can be refunded.');
+            }
+            $already = (int) Refund::withoutGlobalScopes()->where('payment_id', $locked->id)->sum('amount_minor');
+            $amount = (int) ($input['amount_minor'] ?? 0);
+            if ($amount < 1 || $amount > ((int) $locked->amount_minor - $already)) {
+                throw new DomainException('Refund amount exceeds the remaining payment.');
+            }
+            $restore = (bool) ($input['restore_stock'] ?? false);
+            if ($restore && $amount !== (int) $locked->amount_minor) {
+                throw new DomainException('Stock can be restored only on a full refund of that payment.');
+            }
+            $invoice = Invoice::withoutGlobalScopes()->findOrFail($locked->invoice_id);
+            $refund = Refund::withoutGlobalScopes()->create([
+                'restaurant_id' => $locked->restaurant_id,
+                'payment_id' => $locked->id,
+                'invoice_id' => $invoice->id,
+                'amount_minor' => $amount,
+                'reason' => mb_substr((string) ($input['reason'] ?? 'Refund'), 0, 255),
+                'food_prepared' => (bool) ($input['food_prepared'] ?? true),
+                'restore_stock' => $restore,
+                'status' => 'posted',
+                'created_by' => $actor->id,
+                'approved_by' => $actor->id,
+            ]);
+            $this->postRefund($refund, $locked, $invoice);
+            if ($locked->method === 'cash' && $locked->cash_session_id) {
+                CashMovement::query()->create([
+                    'cash_session_id' => $locked->cash_session_id,
+                    'type' => 'refund',
+                    'amount_minor' => -1 * $amount,
+                    'payment_id' => $locked->id,
+                    'user_id' => $actor->id,
+                    'note' => $refund->reason,
+                ]);
+            }
+            if ($restore && $invoice->order_id) {
+                $items = OrderItem::withoutGlobalScopes()->where('order_id', $invoice->order_id)->whereNotNull('deducted_at')->get();
+                foreach ($items as $item) {
+                    $this->inventory->restoreOrderItem($item);
+                }
+            } elseif (($input['food_prepared'] ?? true) && $invoice->order_id) {
+                $items = OrderItem::withoutGlobalScopes()->where('order_id', $invoice->order_id)->whereNotNull('deducted_at')->get();
+                foreach ($items as $item) {
+                    $this->inventory->acknowledgeWaste($item);
+                }
+            }
+            $this->audit->log((int) $locked->restaurant_id, $actor->id, 'payment.refunded', 'refund', (int) $refund->id, ['amount_minor' => $amount]);
+
+            return $refund;
+        });
+    }
+
+    public function openRegister(int $restaurantId, int $branchId, int $registerId, User $user, int $opening): CashSession
+    {
+        $register = CashRegister::withoutGlobalScopes()->whereKey($registerId)->where('branch_id', $branchId)->first();
+        if (! $register) {
+            throw new DomainException('Cash register was not found.', 404);
+        }
+        $open = CashSession::withoutGlobalScopes()->where('cash_register_id', $register->id)->where('status', 'open')->exists();
+        if ($open) {
+            throw new DomainException('This register already has an open shift.', 409);
+        }
+
+        return CashSession::withoutGlobalScopes()->create([
+            'restaurant_id' => $restaurantId,
+            'branch_id' => $branchId,
+            'cash_register_id' => $register->id,
+            'user_id' => $user->id,
+            'status' => 'open',
+            'opening_minor' => $opening,
+            'opened_at' => now(),
+        ]);
+    }
+
+    public function closeRegister(CashSession $session, int $actual, ?string $notes = null): CashSession
+    {
+        return DB::transaction(function () use ($session, $actual, $notes) {
+            $locked = CashSession::withoutGlobalScopes()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status !== 'open') {
+                throw new DomainException('This shift is already closed.');
+            }
+            $movements = (int) CashMovement::query()->where('cash_session_id', $locked->id)->sum('amount_minor');
+            $expected = (int) $locked->opening_minor + $movements;
+            $locked->expected_minor = $expected;
+            $locked->actual_minor = $actual;
+            $locked->variance_minor = $actual - $expected;
+            $locked->status = 'closed';
+            $locked->closed_at = now();
+            $locked->notes = $notes;
+            $locked->save();
+
+            return $locked;
+        });
+    }
+
+    /** @param  iterable<int, OrderItem>  $items */
+    private function makeInvoice(Order $order, string $label, int $subtotal, int $discount, int $service, int $tax, int $delivery, int $total, iterable $items, ?User $actor): Invoice
+    {
+        $this->sequences->ensure((int) $order->branch_id, 'invoice');
+        $prefix = (string) ($this->settings->get('invoice_prefix', (int) $order->restaurant_id, (int) $order->branch_id) ?: 'INV');
+        $branchCode = \App\Models\Branch::withoutGlobalScopes()->whereKey($order->branch_id)->value('code') ?? 'BR';
+        $number = $prefix.'-'.$branchCode.'-'.str_pad((string) $this->sequences->next((int) $order->branch_id, 'invoice'), 5, '0', STR_PAD_LEFT);
+        $invoice = Invoice::withoutGlobalScopes()->create([
+            'restaurant_id' => $order->restaurant_id,
+            'branch_id' => $order->branch_id,
+            'order_id' => $order->id,
+            'public_id' => (string) Str::uuid(),
+            'number' => $number,
+            'status' => 'open',
+            'party_label' => $label,
+            'subtotal_minor' => $subtotal,
+            'discount_minor' => $discount,
+            'service_minor' => $service,
+            'tax_minor' => $tax,
+            'delivery_fee_minor' => $delivery,
+            'total_minor' => $total,
+            'paid_minor' => 0,
+            'prices_include_tax' => $order->prices_include_tax,
+            'tax_bps' => $order->tax_bps,
+            'snapshot' => ['fiscal_status' => $this->settings->get('fiscal_endpoint', (int) $order->restaurant_id) ? 'pending' : 'not_configured'],
+            'created_by' => $actor?->id,
+        ]);
+        foreach ($items as $item) {
+            InvoiceLine::query()->create([
+                'invoice_id' => $invoice->id,
+                'order_item_id' => $item->id,
+                'description' => $item->name_snapshot,
+                'qty' => $item->qty,
+                'unit_price_minor' => $item->unit_price_minor,
+                'line_total_minor' => $item->line_total_minor,
+            ]);
+        }
+
+        return $invoice->load('lines');
+    }
+
+    private function refreshPaid(Invoice $invoice): void
+    {
+        $paid = (int) Payment::withoutGlobalScopes()->where('invoice_id', $invoice->id)->where('status', 'verified')->sum('amount_minor');
+        if ($paid > (int) $invoice->total_minor) {
+            throw new DomainException('Verified payments exceed the invoice total.');
+        }
+        $invoice->paid_minor = $paid;
+        if ($paid >= (int) $invoice->total_minor && (int) $invoice->total_minor >= 0) {
+            $invoice->status = 'paid';
+            $invoice->finalized_at = $invoice->finalized_at ?: now();
+            $order = Order::withoutGlobalScopes()->find($invoice->order_id);
+            if ($order && $order->status === 'served') {
+                $order->status = 'completed';
+                $order->save();
+            }
+        } elseif ($paid > 0) {
+            $invoice->status = 'partial';
+        }
+        $invoice->save();
+        if ($invoice->order_id) {
+            $tableId = Order::withoutGlobalScopes()->whereKey($invoice->order_id)->value('dining_table_id');
+            if ($tableId) {
+                $this->tables->sync((int) $tableId);
+            }
+        }
+    }
+
+    private function postPayment(Payment $payment, Invoice $invoice): void
+    {
+        if (LedgerEntry::withoutGlobalScopes()->where('payment_id', $payment->id)->exists()) {
+            return;
+        }
+        $amount = (int) $payment->amount_minor;
+        $total = max(1, (int) $invoice->total_minor);
+        $parts = [
+            'tax' => Money::divRound($amount * (int) $invoice->tax_minor, $total),
+            'service' => Money::divRound($amount * (int) $invoice->service_minor, $total),
+            'delivery' => Money::divRound($amount * (int) $invoice->delivery_fee_minor, $total),
+        ];
+        while (array_sum($parts) > $amount) {
+            arsort($parts);
+            $key = array_key_first($parts);
+            $parts[$key]--;
+        }
+        $revenue = $amount - array_sum($parts);
+        $this->entry($invoice, $payment->id, null, $this->account((string) $payment->method), 'debit', $amount, 'Payment '.$payment->method);
+        if ($revenue > 0) {
+            $this->entry($invoice, $payment->id, null, 'revenue', 'credit', $revenue, 'Sales');
+        }
+        foreach ($parts as $account => $part) {
+            if ($part > 0) {
+                $this->entry($invoice, $payment->id, null, $account, 'credit', $part, $account);
+            }
+        }
+    }
+
+    private function postRefund(Refund $refund, Payment $payment, Invoice $invoice): void
+    {
+        $amount = (int) $refund->amount_minor;
+        $total = max(1, (int) $invoice->total_minor);
+        $tax = Money::divRound($amount * (int) $invoice->tax_minor, $total);
+        $service = Money::divRound($amount * (int) $invoice->service_minor, $total);
+        $delivery = Money::divRound($amount * (int) $invoice->delivery_fee_minor, $total);
+        $parts = compact('tax', 'service', 'delivery');
+        while (array_sum($parts) > $amount) {
+            arsort($parts);
+            $key = array_key_first($parts);
+            $parts[$key]--;
+        }
+        $revenue = $amount - array_sum($parts);
+        $this->entry($invoice, $payment->id, $refund->id, $this->account((string) $payment->method), 'credit', $amount, 'Refund');
+        if ($revenue > 0) {
+            $this->entry($invoice, $payment->id, $refund->id, 'revenue', 'debit', $revenue, 'Sales reversal');
+        }
+        foreach ($parts as $account => $part) {
+            if ($part > 0) {
+                $this->entry($invoice, $payment->id, $refund->id, $account, 'debit', $part, 'Reversal');
+            }
+        }
+    }
+
+    private function entry(Invoice $invoice, ?int $paymentId, ?int $refundId, string $account, string $direction, int $amount, string $memo): void
+    {
+        LedgerEntry::withoutGlobalScopes()->create([
+            'restaurant_id' => $invoice->restaurant_id,
+            'branch_id' => $invoice->branch_id,
+            'invoice_id' => $invoice->id,
+            'payment_id' => $paymentId,
+            'refund_id' => $refundId,
+            'account' => $account,
+            'direction' => $direction,
+            'amount_minor' => $amount,
+            'memo' => $memo,
+        ]);
+    }
+
+    private function account(string $method): string
+    {
+        return match ($method) {
+            'cash' => 'cash',
+            'card', 'debit_card' => 'card',
+            'raast' => 'raast',
+            'bank' => 'bank',
+            'wallet' => 'wallet',
+            'gift_card' => 'voucher',
+            'account' => 'receivable',
+            default => 'cash',
+        };
+    }
+
+    private function openSession(int $branchId, int $userId): CashSession
+    {
+        $session = CashSession::withoutGlobalScopes()
+            ->where('branch_id', $branchId)
+            ->where('user_id', $userId)
+            ->where('status', 'open')
+            ->first();
+        if (! $session) {
+            $session = CashSession::withoutGlobalScopes()->where('branch_id', $branchId)->where('status', 'open')->first();
+        }
+        if (! $session) {
+            throw new DomainException('Open a cash register before recording cash.');
+        }
+
+        return $session;
+    }
+
+    private function lockGiftCard(int $restaurantId, string $code): GiftCard
+    {
+        $card = GiftCard::withoutGlobalScopes()
+            ->where('restaurant_id', $restaurantId)
+            ->where('code_hash', hash('sha256', strtoupper(trim($code))))
+            ->lockForUpdate()
+            ->first();
+        if (! $card || ! $card->is_active) {
+            throw new DomainException('Gift card was not found.');
+        }
+        if ($card->expires_at && $card->expires_at->isPast()) {
+            throw new DomainException('Gift card has expired.');
+        }
+
+        return $card;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, OrderItem>  $items
+     * @param  list<array<string, mixed>>  $parts
+     * @return array<int, array{label: string, weight: int, items: \Illuminate\Support\Collection<int, OrderItem>}>
+     */
+    private function groups(Order $order, string $mode, array $parts, $items): array
+    {
+        if (count($parts) < 2) {
+            throw new DomainException('A split needs at least two parties.');
+        }
+
+        if ($mode === 'by_item') {
+            $claimed = [];
+            $groups = [];
+            foreach ($parts as $index => $part) {
+                $ids = array_map('intval', $part['item_ids'] ?? []);
+                $selected = $items->whereIn('id', $ids)->values();
+                if ($selected->count() !== count($ids)) {
+                    throw new DomainException('One or more items are not on this order.');
+                }
+                foreach ($ids as $id) {
+                    if (isset($claimed[$id])) {
+                        throw new DomainException('Each item can belong to only one part of the split.');
+                    }
+                    $claimed[$id] = true;
+                }
+                $groups[$index] = [
+                    'label' => (string) ($part['label'] ?? 'Guest '.($index + 1)),
+                    'weight' => max(1, (int) $selected->sum('line_total_minor')),
+                    'items' => $selected,
+                ];
+            }
+            if (count($claimed) !== $items->count()) {
+                throw new DomainException('Every item must be assigned when splitting by item.');
+            }
+
+            return $groups;
+        }
+
+        if ($mode === 'by_amount') {
+            $sum = 0;
+            $groups = [];
+            foreach ($parts as $index => $part) {
+                $amount = (int) ($part['amount_minor'] ?? 0);
+                if ($amount < 1) {
+                    throw new DomainException('Each split amount must be positive.');
+                }
+                $sum += $amount;
+                $groups[$index] = [
+                    'label' => (string) ($part['label'] ?? 'Guest '.($index + 1)),
+                    'weight' => $amount,
+                    'items' => $items,
+                ];
+            }
+            if ($sum !== (int) $order->total_minor) {
+                throw new DomainException('Split amounts must add up to the order total.');
+            }
+
+            return $groups;
+        }
+
+        if ($mode === 'by_person') {
+            $groups = [];
+            foreach ($parts as $index => $part) {
+                $groups[$index] = [
+                    'label' => (string) ($part['label'] ?? 'Guest '.($index + 1)),
+                    'weight' => 1,
+                    'items' => $items,
+                ];
+            }
+
+            return $groups;
+        }
+
+        throw new DomainException('Unknown split mode.');
+    }
+
+    /** @param  array<int, int>  $weights
+     * @return array<int, int>
+     */
+    private function allocate(int $amount, array $weights): array
+    {
+        $sum = array_sum($weights);
+        $out = [];
+        $used = 0;
+        $keys = array_keys($weights);
+        foreach ($keys as $position => $key) {
+            if ($position === count($keys) - 1) {
+                $out[$key] = $amount - $used;
+            } else {
+                $share = $sum === 0 ? 0 : Money::divRound($amount * $weights[$key], $sum);
+                $out[$key] = $share;
+                $used += $share;
+            }
+        }
+
+        return $out;
+    }
+}

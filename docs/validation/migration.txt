@@ -1,0 +1,21 @@
+
+   Illuminate\Database\QueryException 
+
+  could not find driver (Connection: sqlite, Database: /mnt/data/work/Res/trifold-restaurant-os/apps/backend/database/database.sqlite, SQL: select exists (select 1 from "main".sqlite_master where name = 'migrations' and type = 'table') as "exists")
+
+  at vendor/laravel/framework/src/Illuminate/Database/Connection.php:856
+    852▕             $exceptionType = ($isUniqueConstraintError = $this->isUniqueConstraintError($e))
+    853▕                 ? UniqueConstraintViolationException::class
+    854▕                 : QueryException::class;
+    855▕ 
+  ➜ 856▕             $exception = new $exceptionType(
+    857▕                 $this->getNameWithReadWriteType(),
+    858▕                 $query,
+    859▕                 $this->prepareBindings($bindings),
+    860▕                 $e,
+
+      [2m+38 vendor frames [22m
+
+  39  artisan:16
+      Illuminate\Foundation\Application::handleCommand()
+

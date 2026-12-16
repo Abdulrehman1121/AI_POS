@@ -1,0 +1,307 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\Ingredient;
+use App\Models\InventoryBalance;
+use App\Models\InventoryLocation;
+use App\Models\InventoryMovement;
+use App\Models\OrderItem;
+use App\Models\Recipe;
+use App\Models\StockBatch;
+use App\Support\DomainException;
+use App\Support\Money;
+use Illuminate\Support\Facades\DB;
+
+final class InventoryService
+{
+    public function __construct(
+        private readonly SettingStore $settings,
+        private readonly NotificationService $notifications,
+    ) {}
+
+    public function consumeOrderItem(OrderItem $item): void
+    {
+        if ($item->deducted_at) {
+            return;
+        }
+
+        $order = $item->order()->withoutGlobalScopes()->first();
+        if (! $order) {
+            return;
+        }
+
+        $location = $this->defaultLocation((int) $order->branch_id);
+        if (! $location) {
+            return;
+        }
+
+        $needs = $this->requirements($item);
+        if ($needs === []) {
+            $item->deducted_at = now();
+            $item->save();
+
+            return;
+        }
+
+        foreach ($needs as $ingredientId => $qty) {
+            $this->move(
+                restaurantId: (int) $item->restaurant_id,
+                branchId: (int) $order->branch_id,
+                locationId: (int) $location->id,
+                ingredientId: (int) $ingredientId,
+                quantity: -1 * (int) $qty,
+                kind: 'consumption',
+                dedupe: 'consume:'.$item->id.':'.$ingredientId,
+                referenceType: 'order_item',
+                referenceId: (int) $item->id,
+            );
+        }
+
+        $item->deducted_at = now();
+        $item->save();
+    }
+
+    public function restoreOrderItem(OrderItem $item): void
+    {
+        if (! $item->deducted_at) {
+            return;
+        }
+
+        $order = $item->order()->withoutGlobalScopes()->first();
+        $location = $order ? $this->defaultLocation((int) $order->branch_id) : null;
+        if (! $order || ! $location) {
+            return;
+        }
+
+        foreach ($this->requirements($item) as $ingredientId => $qty) {
+            $this->move(
+                restaurantId: (int) $item->restaurant_id,
+                branchId: (int) $order->branch_id,
+                locationId: (int) $location->id,
+                ingredientId: (int) $ingredientId,
+                quantity: (int) $qty,
+                kind: 'restoration',
+                dedupe: 'restore:'.$item->id.':'.$ingredientId,
+                referenceType: 'order_item',
+                referenceId: (int) $item->id,
+            );
+        }
+
+        $item->deducted_at = null;
+        $item->save();
+    }
+
+    public function acknowledgeWaste(OrderItem $item): void
+    {
+        $order = $item->order()->withoutGlobalScopes()->first();
+        $location = $order ? $this->defaultLocation((int) $order->branch_id) : null;
+        if (! $order || ! $location || ! $item->deducted_at) {
+            return;
+        }
+
+        foreach ($this->requirements($item) as $ingredientId => $qty) {
+            $dedupe = 'waste:'.$item->id.':'.$ingredientId;
+            if (InventoryMovement::withoutGlobalScopes()->where('dedupe_key', $dedupe)->exists()) {
+                continue;
+            }
+            InventoryMovement::withoutGlobalScopes()->create([
+                'restaurant_id' => $item->restaurant_id,
+                'branch_id' => $order->branch_id,
+                'location_id' => $location->id,
+                'ingredient_id' => $ingredientId,
+                'quantity_base' => 0,
+                'kind' => 'wastage',
+                'reference_type' => 'order_item',
+                'reference_id' => $item->id,
+                'dedupe_key' => $dedupe,
+                'note' => 'Prepared food was not restocked. Consumed base quantity '.$qty.'.',
+            ]);
+        }
+    }
+
+    public function receive(int $restaurantId, int $branchId, int $locationId, int $ingredientId, int $quantity, int $unitCost, ?string $expiresOn, string $source, ?int $userId = null): StockBatch
+    {
+        if ($quantity < 1) {
+            throw new DomainException('Received quantity must be positive.');
+        }
+
+        return DB::transaction(function () use ($restaurantId, $branchId, $locationId, $ingredientId, $quantity, $unitCost, $expiresOn, $source, $userId) {
+            $batch = StockBatch::withoutGlobalScopes()->create([
+                'restaurant_id' => $restaurantId,
+                'location_id' => $locationId,
+                'ingredient_id' => $ingredientId,
+                'quantity_received' => $quantity,
+                'quantity_remaining' => $quantity,
+                'unit_cost_minor' => $unitCost,
+                'expires_on' => $expiresOn,
+                'received_at' => now(),
+                'source' => $source,
+            ]);
+            $this->changeBalance($restaurantId, $locationId, $ingredientId, $quantity);
+            InventoryMovement::withoutGlobalScopes()->create([
+                'restaurant_id' => $restaurantId,
+                'branch_id' => $branchId,
+                'location_id' => $locationId,
+                'ingredient_id' => $ingredientId,
+                'batch_id' => $batch->id,
+                'quantity_base' => $quantity,
+                'kind' => $source,
+                'reference_type' => 'stock_batch',
+                'reference_id' => $batch->id,
+                'user_id' => $userId,
+            ]);
+            $this->alertIfLow($restaurantId, $branchId, $ingredientId, $locationId);
+
+            return $batch;
+        });
+    }
+
+    /** @return array<int, int> */
+    private function requirements(OrderItem $item): array
+    {
+        $needs = [];
+        if ($item->recipe_id) {
+            $recipe = Recipe::withoutGlobalScopes()->with('items')->find($item->recipe_id);
+            if ($recipe) {
+                $yield = max(1, (int) $recipe->yield_bps);
+                foreach ($recipe->items as $recipeItem) {
+                    $qty = Money::divRound((int) $recipeItem->quantity_base * (int) $item->qty * 10000, $yield);
+                    if ($qty > 0) {
+                        $needs[(int) $recipeItem->ingredient_id] = ($needs[(int) $recipeItem->ingredient_id] ?? 0) + $qty;
+                    }
+                }
+            }
+        }
+
+        $item->loadMissing('modifiers');
+        foreach ($item->modifiers as $modifier) {
+            if ($modifier->ingredient_id && $modifier->ingredient_qty_base) {
+                $qty = (int) $modifier->ingredient_qty_base * (int) $item->qty;
+                $needs[(int) $modifier->ingredient_id] = ($needs[(int) $modifier->ingredient_id] ?? 0) + $qty;
+            }
+        }
+
+        return $needs;
+    }
+
+    private function move(int $restaurantId, int $branchId, int $locationId, int $ingredientId, int $quantity, string $kind, string $dedupe, string $referenceType, int $referenceId): void
+    {
+        $balance = $this->lockBalance($restaurantId, $locationId, $ingredientId);
+        if (InventoryMovement::withoutGlobalScopes()->where('dedupe_key', $dedupe)->exists()) {
+            return;
+        }
+
+        $allowNegative = (bool) $this->settings->get('inventory_allow_negative', $restaurantId, $branchId);
+        if ($quantity < 0) {
+            $left = abs($quantity);
+            $batches = StockBatch::withoutGlobalScopes()
+                ->where('location_id', $locationId)
+                ->where('ingredient_id', $ingredientId)
+                ->where('quantity_remaining', '>', 0)
+                ->orderByRaw('CASE WHEN expires_on IS NULL THEN 1 ELSE 0 END')
+                ->orderBy('expires_on')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            foreach ($batches as $batch) {
+                if ($left <= 0) {
+                    break;
+                }
+                $take = min($left, (int) $batch->quantity_remaining);
+                $batch->quantity_remaining = (int) $batch->quantity_remaining - $take;
+                $batch->save();
+                $left -= $take;
+            }
+            if ($left > 0 && ! $allowNegative) {
+                throw new DomainException('Not enough stock to prepare this dish.');
+            }
+        } elseif ($quantity > 0) {
+            $batch = StockBatch::withoutGlobalScopes()
+                ->where('location_id', $locationId)
+                ->where('ingredient_id', $ingredientId)
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+            if ($batch) {
+                $batch->quantity_remaining = (int) $batch->quantity_remaining + $quantity;
+                $batch->save();
+            }
+        }
+
+        $balance->quantity_base = (int) $balance->quantity_base + $quantity;
+        $balance->save();
+        InventoryMovement::withoutGlobalScopes()->create([
+            'restaurant_id' => $restaurantId,
+            'branch_id' => $branchId,
+            'location_id' => $locationId,
+            'ingredient_id' => $ingredientId,
+            'quantity_base' => $quantity,
+            'kind' => $kind,
+            'reference_type' => $referenceType,
+            'reference_id' => $referenceId,
+            'dedupe_key' => $dedupe,
+        ]);
+        $this->alertIfLow($restaurantId, $branchId, $ingredientId, $locationId);
+    }
+
+    private function changeBalance(int $restaurantId, int $locationId, int $ingredientId, int $quantity): void
+    {
+        $balance = $this->lockBalance($restaurantId, $locationId, $ingredientId);
+        $balance->quantity_base = (int) $balance->quantity_base + $quantity;
+        $balance->save();
+    }
+
+    private function lockBalance(int $restaurantId, int $locationId, int $ingredientId): InventoryBalance
+    {
+        $balance = InventoryBalance::withoutGlobalScopes()
+            ->where('location_id', $locationId)
+            ->where('ingredient_id', $ingredientId)
+            ->lockForUpdate()
+            ->first();
+        if ($balance) {
+            return $balance;
+        }
+
+        return InventoryBalance::withoutGlobalScopes()->create([
+            'restaurant_id' => $restaurantId,
+            'location_id' => $locationId,
+            'ingredient_id' => $ingredientId,
+            'quantity_base' => 0,
+        ]);
+    }
+
+    private function defaultLocation(int $branchId): ?InventoryLocation
+    {
+        return InventoryLocation::withoutGlobalScopes()
+            ->where('branch_id', $branchId)
+            ->orderByDesc('is_default')
+            ->orderBy('id')
+            ->first();
+    }
+
+    private function alertIfLow(int $restaurantId, int $branchId, int $ingredientId, int $locationId): void
+    {
+        $ingredient = Ingredient::withoutGlobalScopes()->find($ingredientId);
+        $balance = InventoryBalance::withoutGlobalScopes()
+            ->where('location_id', $locationId)
+            ->where('ingredient_id', $ingredientId)
+            ->first();
+        if (! $ingredient || ! $balance || (int) $ingredient->reorder_level <= 0) {
+            return;
+        }
+        if ((int) $balance->quantity_base <= (int) $ingredient->reorder_level) {
+            $this->notifications->send(
+                $restaurantId,
+                $branchId,
+                'stock.low',
+                $ingredient->name.' is low',
+                'On hand is '.$balance->quantity_base.' against a reorder level of '.$ingredient->reorder_level.'.',
+                'warning',
+                'inventory_manager',
+            );
+        }
+    }
+}

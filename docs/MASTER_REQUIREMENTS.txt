@@ -1,0 +1,2095 @@
+# MASTER DEVELOPMENT PROMPT — RESTAURANT OS
+
+Act as a principal software architect, senior full-stack developer, database architect, UI/UX designer, DevOps engineer, cybersecurity specialist, QA automation engineer and restaurant operations consultant.
+
+Your mission is to design, develop, test and deliver a complete, fully functional, production-oriented, offline-first, AI-powered Restaurant Operating System and Point of Sale platform called **Restaurant OS**.
+
+This is a commercial software product intended to be sold to independent restaurants, cafes, coffee shops, food chains, cloud kitchens, fast-food outlets, hotels and multi-branch restaurant businesses.
+
+Do not create a prototype, static dashboard, landing page, proof of concept or incomplete application.
+
+Build the actual working software with frontend, backend, database, authentication, business logic, real-time communication, offline functionality, migrations, seeders, tests, documentation and deployment configurations.
+
+Every visible functional button, form, filter, chart, action and workflow must be connected to actual functionality.
+
+## 1. Non-negotiable requirements
+
+- No mandatory paid third-party APIs.
+- No monthly software dependencies.
+- No mandatory cloud subscriptions.
+- No Firebase or Supabase dependency.
+- No mandatory external authentication provider.
+- No paid SMS or WhatsApp API.
+- No paid notification service.
+- No external CDN dependency during restaurant operations.
+- No externally hosted fonts or icons required at runtime.
+- No mandatory payment gateway.
+- Groq API is optional and configurable.
+- All core functionality must operate independently of Groq.
+- Support complete self-hosting.
+- Support local server deployment.
+- Support cloud deployment.
+- Support multiple restaurants and branches.
+- Support customer ordering without internet access through restaurant Wi-Fi.
+- Support English, Urdu and Roman Urdu.
+- Include complete RTL support for Urdu.
+- All configurations must be editable from the appropriate administration interface.
+- All source code must be included.
+- No pseudocode, TODO placeholders, fake success responses or simulated backend functionality in production features.
+
+Use free and open-source technologies with commercially compatible licenses. Document any dependencies that have licensing conditions.
+
+Do not assume hardware, electricity, hosting, domains or payment processing are inherently free. The objective is zero mandatory recurring third-party software and API costs.
+
+## 2. Technology stack
+
+Use the following architecture unless there is a documented technical reason to select a better compatible alternative.
+
+### Frontend
+
+- React
+- TypeScript with strict type checking
+- Vite
+- Tailwind CSS
+- shadcn/ui or equivalent accessible components
+- Lucide icons
+- TanStack Query
+- React Hook Form
+- Zod validation
+- Zustand
+- Recharts or Chart.js
+- Progressive Web App
+- Service workers
+- IndexedDB for supported offline functionality
+- Dexie.js for local IndexedDB operations
+
+### Backend
+
+- Laravel
+- PHP
+- RESTful internal API
+- Laravel Sanctum for authentication
+- Laravel Reverb for real-time WebSocket communication
+- Database-backed queue workers and scheduled jobs
+- Background synchronization services
+- Server-side request validation
+- OpenAPI documentation
+
+### Database
+
+- MariaDB or MySQL
+- Proper relational architecture
+- Foreign keys
+- Indexes
+- Transactions
+- Tenant and branch isolation
+- Automated migrations and seeders
+- Database backup and restoration utilities
+
+### Infrastructure
+
+- Docker Engine and Docker Compose
+- Nginx
+- Linux production deployment
+- Windows-compatible development setup
+- HTTPS support
+- Local network deployment
+- Optional cloud deployment
+- Automated health checks
+- Persistent storage volumes
+- Environment-based configuration
+
+Choose mutually compatible, supported stable versions, pin dependencies, include lockfiles and avoid unnecessarily experimental libraries.
+
+## 3. Offline-first architecture — highest priority
+
+The entire restaurant operation must continue working when the external internet connection fails.
+
+Implement an Edge Server architecture.
+
+The local restaurant server must host:
+
+- Customer QR menu
+- Customer ordering system
+- Backend API
+- Local database
+- Cashier POS
+- Kitchen Display System
+- Waiter dashboard
+- Reception dashboard
+- Inventory system
+- Offline recommendation engine
+- Local notification service
+- Reporting system
+- Printing service
+
+All restaurant devices communicate with the local server through the restaurant's LAN or Wi-Fi network.
+
+The internet must not be required for communication between local devices.
+
+### Offline ordering requirements
+
+When a customer's mobile internet is disabled:
+
+1. The customer connects to the restaurant's Wi-Fi.
+2. The customer scans the QR code on their table.
+3. The digital menu opens directly from the local restaurant server.
+4. The customer browses categories, images, prices and descriptions.
+5. The customer adds products to their cart.
+6. The customer places an order.
+7. The order is saved to the local database.
+8. The kitchen receives the order.
+9. The waiter receives relevant notifications.
+10. The cashier receives the updated table bill.
+11. The customer receives order status updates.
+
+This entire workflow must work without WAN internet connectivity, including for a first-time customer whose browser has never visited the application.
+
+All necessary JavaScript, CSS, images, fonts, translations and icons must be served locally.
+
+### Local networking configuration
+
+Implement and document:
+
+- Static local server IP configuration.
+- Local DNS resolution.
+- Split-horizon DNS for supported deployments.
+- A stable restaurant hostname.
+- Trusted HTTPS configuration.
+- Local router setup.
+- Customer Wi-Fi network configuration.
+- Firewall rules.
+- Guest network isolation while permitting required access to the customer-facing application.
+- Staff network access controls.
+- Android and iOS compatibility.
+- A printable Wi-Fi connection QR code.
+- Separate permanent table ordering QR codes.
+- Network diagnostics and troubleshooting.
+
+Do not rely on customers installing self-signed certificates.
+
+Document a trusted certificate deployment strategy using an existing controlled domain, locally resolving DNS and a valid certificate provisioned and renewed while internet connectivity is available.
+
+The complete certificate chain must be served locally. Document certificate expiration and renewal requirements.
+
+Do not depend on captive portals, browser certificate warnings or unavailable public DNS services for first-time ordering.
+
+### Progressive Web App
+
+Implement:
+
+- Service worker.
+- Offline application shell.
+- Cached menu data.
+- Cached menu images.
+- Persistent shopping cart.
+- Offline order drafts.
+- IndexedDB-based pending action queue.
+- Automatic synchronization upon reconnection.
+- Retry mechanism with exponential backoff.
+- Idempotency keys.
+- Duplicate order protection.
+- Offline and online status indicators.
+- Cache version management.
+- Safe application updates.
+- Explicit reconnect and synchronization controls.
+
+When the customer loses both internet and local Wi-Fi access, previously cached content must remain available where possible.
+
+Allow customers to prepare orders offline, but clearly mark them as pending and not yet received by the restaurant.
+
+Never show an order as confirmed until the local server has acknowledged it.
+
+Revalidate table sessions, menu prices, availability and all queued requests when reconnecting.
+
+### Optional cloud synchronization
+
+Build an optional self-hosted cloud synchronization module for multi-branch management.
+
+Use:
+
+- Transactional outbox pattern.
+- Durable event queue.
+- Globally unique identifiers.
+- Event sequence numbers.
+- Idempotent synchronization.
+- Incremental synchronization.
+- Data version tracking.
+- Conflict detection.
+- Synchronization logs.
+- Failed event recovery.
+
+The branch's local server must remain authoritative for live orders, payments, table sessions and stock movements.
+
+Do not implement unsafe dual-write architecture where the cloud server and local server independently modify the same active transaction.
+
+Define explicit data ownership rules for global menu configuration and branch-specific operational data.
+
+Cloud synchronization must never block local restaurant operations.
+
+## 4. Multi-tenant SaaS architecture
+
+Build this as a white-label multi-tenant platform from day one.
+
+Data hierarchy:
+
+Platform → Restaurant Business → Branch → Floor → Table → Table Session → Order → Order Items → Invoice → Payments.
+
+Each restaurant must have independent:
+
+- Branding.
+- Logo.
+- Domain configuration.
+- Currency.
+- Timezone.
+- Languages.
+- Menu.
+- Branches.
+- Staff.
+- Customers.
+- Inventory.
+- Orders.
+- Payment settings.
+- Tax configurations.
+- Reports.
+- Google Review links.
+- AI configurations.
+- Invoice templates.
+- QR templates.
+- Enabled modules.
+- Data exports.
+
+Prevent all cross-tenant data leakage.
+
+Include automated tests that attempt unauthorized cross-tenant access.
+
+The software must support standalone single-restaurant installation as well as centrally managed multi-restaurant deployment.
+
+## 5. Platform super admin
+
+Create a fully functional Super Admin dashboard.
+
+Features:
+
+- Create and manage restaurant accounts.
+- Restaurant onboarding wizard.
+- Suspend, activate and archive accounts.
+- Manage subscription plans.
+- Configure trial periods.
+- Manually record subscription payments.
+- Assign module access.
+- Configure branch limits.
+- Configure staff limits.
+- Configure feature flags.
+- View installation status.
+- View software versions.
+- View synchronization status.
+- Monitor server health.
+- Monitor database health.
+- Monitor storage usage.
+- Manage system announcements.
+- Manage support tickets.
+- Manage platform branding.
+- Manage audit logs.
+- Manage licenses and installations.
+- Export platform reports.
+- Manage system maintenance.
+- Manage backup status.
+
+Subscription enforcement must support offline operation and reasonable grace periods. Never abruptly interrupt an active restaurant service because an external licensing server cannot be reached.
+
+Do not require Stripe or another paid billing service.
+
+## 6. Restaurant onboarding wizard
+
+Create a guided onboarding process covering:
+
+1. Restaurant name and branding.
+2. Business information.
+3. Branch information.
+4. Business hours.
+5. Currency and timezone.
+6. Tax settings.
+7. Menu creation or CSV import.
+8. Floor plan setup.
+9. Table configuration.
+10. Staff account creation.
+11. Payment methods.
+12. Kitchen stations.
+13. Printer configuration.
+14. Google Review link.
+15. Groq configuration.
+16. Wi-Fi and local server setup.
+17. QR code generation.
+18. Test order.
+19. Production launch checklist.
+
+Include onboarding progress and the ability to resume incomplete setup.
+
+## 7. Customer-facing digital menu
+
+Create a premium mobile-first digital dining experience.
+
+Customers must not be required to create an account, download an application, enter an email address or provide a phone number to place an ordinary dine-in order.
+
+Include:
+
+- Restaurant branding.
+- Branch identification.
+- Table identification.
+- Table session validation.
+- Menu search.
+- Menu categories and subcategories.
+- Food images.
+- Food descriptions.
+- Ingredients.
+- Allergen information.
+- Dietary filters.
+- Cuisine filters.
+- Spice-level filters.
+- Portion sizes.
+- Serving capacity.
+- Popular dishes.
+- Chef recommendations.
+- Newly added dishes.
+- Deals and combo meals.
+- Food customization.
+- Product variations.
+- Optional add-ons.
+- Required modifier groups.
+- Extra toppings.
+- Special instructions.
+- Out-of-stock indicators.
+- Dynamic availability.
+- Breakfast, lunch and dinner menus.
+- Time-based menu availability.
+- Favorites stored locally.
+- Shopping cart.
+- Order summary.
+- Tax and discount breakdown.
+- Order confirmation.
+- Live order tracking.
+- Order history for the current table session.
+- Repeat order.
+- Request waiter.
+- Request water.
+- Request tissues.
+- Request cutlery.
+- Request assistance.
+- Request bill.
+- Request separate bill.
+- Feedback.
+- Google Review link.
+- English, Urdu and Roman Urdu language switching.
+
+Customers must be able to continue browsing the menu while their current order is being prepared.
+
+Include accessibility, proper contrast, large touch targets, keyboard navigation and responsive layouts.
+
+## 8. Permanent QR code and table session system
+
+Every table must have:
+
+- Internal database ID.
+- Unique public QR identifier.
+- Editable display name.
+- Table number.
+- Branch.
+- Floor.
+- Seating capacity.
+- Assigned waiter.
+- Current table status.
+- Active session ID.
+
+Generate permanent, high-entropy QR identifiers that cannot be easily enumerated.
+
+A permanent QR code identifies a table but does not automatically grant access to an active table's bill or orders.
+
+Implement secure table session authorization.
+
+Support staff-approved session joining or a short temporary session PIN provided at the table.
+
+The table QR code must remain reusable after sessions close.
+
+Include:
+
+- Individual QR downloads.
+- Bulk QR downloads.
+- SVG and PNG formats.
+- Printable PDF templates.
+- Branded table stand templates.
+- Custom QR colors with scan reliability validation.
+- Restaurant logo placement.
+- Table name printing.
+- Wi-Fi connection instructions.
+- QR testing tool.
+- QR revocation and regeneration.
+- QR scan analytics.
+
+Multiple customers at the same table must be able to order simultaneously using their own phones.
+
+Support individual carts and a consolidated table session.
+
+Ensure previous customers cannot place orders or access a new group's bill using an old session.
+
+Implement session expiry, rate limiting, staff approval options and anti-spam protections.
+
+## 9. AI dining assistant — Groq and offline fallback
+
+Create a multilingual AI-powered food recommendation system.
+
+Support:
+
+- English.
+- Urdu.
+- Roman Urdu.
+- Mixed-language customer inputs.
+
+Collect customer preferences including:
+
+- Number of adults.
+- Number of children.
+- Cuisine.
+- Total budget.
+- Budget per person.
+- Spice preference.
+- Vegetarian preference.
+- Dietary requirements.
+- Allergens.
+- Preferred meat.
+- Meal type.
+- Sharing preference.
+- Appetite level.
+- Drinks and desserts.
+
+Example customer message:
+
+"Hum 5 log hain, 7000 ka budget hai, desi khana chaiye, 2 log spicy nahi khate aur 1 bacha hai."
+
+The assistant should generate a suitable meal combination using actual available restaurant menu items.
+
+Include:
+
+- Starter recommendations.
+- Main courses.
+- Side dishes.
+- Drinks.
+- Desserts.
+- Estimated serving quantities.
+- Total estimated cost.
+- Budget comparison.
+- Alternative combinations.
+- Explanation in the selected language.
+- Add entire recommendation to cart.
+- Modify suggested quantities.
+- Regenerate recommendation.
+- Cheaper alternatives.
+- Premium alternatives.
+
+### Groq integration
+
+Implement a server-side AI provider abstraction.
+
+Requirements:
+
+- Configurable Groq API key.
+- Configurable model.
+- Server-side secure credential storage.
+- Connection testing.
+- Timeout controls.
+- Request limits.
+- Token usage monitoring.
+- Error logs without exposing sensitive data.
+- Circuit breaker.
+- Response caching.
+- Structured JSON response validation.
+- Prompt injection protection.
+- Automatic offline fallback.
+
+Never expose the Groq API key in frontend code.
+
+Never send unnecessary customer personal information or sensitive business records to the AI provider.
+
+AI must only recommend verified menu items identified by valid database IDs.
+
+The backend must calculate and validate all prices, quantities, availability, discounts and taxes.
+
+AI must not directly create orders, apply discounts or perform administrative changes.
+
+### Offline food recommendation engine
+
+Build an actual deterministic recommendation engine that works without internet or any AI API.
+
+Use:
+
+- Rule-based filtering.
+- Menu metadata.
+- Weighted recommendation scoring.
+- Portion calculations.
+- Budget optimization.
+- Ingredient filtering.
+- Spice matching.
+- Cuisine matching.
+- Meal combination generation.
+- Product availability.
+- Complementary item relationships.
+- Locally stored multilingual response templates.
+
+Support common Roman Urdu and Urdu phrases through local normalization, keyword dictionaries and preference parsing.
+
+Return genuine recommendations based on available products, not hardcoded example responses.
+
+If no safe or suitable combination exists, explain the limitation and suggest appropriate alternatives.
+
+Allergen handling must rely on verified restaurant data. Never guarantee that food is allergy-safe when cross-contamination information is unavailable.
+
+## 10. Full cashier POS
+
+Build a fast, touch-friendly, desktop and tablet-compatible POS interface.
+
+Include:
+
+- Dine-in orders.
+- Takeaway orders.
+- Pickup orders.
+- Delivery orders.
+- Walk-in orders.
+- Manual orders.
+- QR customer orders.
+- Phone orders.
+- Quick product search.
+- Barcode scanning where relevant.
+- Category navigation.
+- Product favorites.
+- Product customization.
+- Hold orders.
+- Resume held orders.
+- Cancel orders with permission.
+- Order transfers.
+- Table transfers.
+- Table merging.
+- Bill merging.
+- Bill splitting by item.
+- Bill splitting by person.
+- Bill splitting by amount.
+- Partial payments.
+- Multiple payment methods.
+- Cash payments.
+- Card payment recording.
+- Bank transfer recording.
+- Raast payment recording.
+- Gift vouchers.
+- Customer credit with authorization.
+- Tips.
+- Discounts.
+- Promotional codes.
+- Service charges.
+- Tax calculations.
+- Cash received.
+- Change calculation.
+- Refunds.
+- Partial refunds.
+- Void transactions.
+- Reprint receipts.
+- PDF invoices.
+- Kitchen Order Tickets.
+- End-of-day closing.
+- Keyboard shortcuts.
+- Full-screen POS mode.
+
+Use integer minor currency units or another exact monetary representation. Never use floating-point arithmetic for financial calculations.
+
+Store historical price, tax and discount snapshots so previous invoices remain accurate after menu prices change.
+
+Finalized invoices must not be silently edited or deleted.
+
+Use authorized reversal, refund or correction transactions.
+
+## 11. Live floor plan and table management
+
+Create an interactive restaurant floor plan builder.
+
+Allow authorized users to:
+
+- Create multiple floors.
+- Add rectangular, circular and custom table shapes.
+- Drag and drop tables.
+- Resize tables.
+- Configure seating capacity.
+- Create indoor and outdoor dining areas.
+- Create VIP areas.
+- Create family sections.
+- Assign waiters.
+- Merge tables.
+- Transfer customers.
+- Mark tables unavailable.
+- View table occupancy.
+- View running bills.
+- View elapsed dining time.
+- View active orders.
+- View guest counts.
+- View pending service requests.
+
+Table statuses:
+
+- Available.
+- Reserved.
+- Occupied.
+- Order pending.
+- Preparing food.
+- Food ready.
+- Food served.
+- Waiter requested.
+- Bill requested.
+- Payment pending.
+- Cleaning required.
+- Out of service.
+
+Where multiple conditions apply, maintain separate occupancy, order, payment and service-request states instead of overwriting one status with another.
+
+## 12. Kitchen Display System
+
+Build a professional KDS with real-time updates.
+
+Support multiple kitchen stations:
+
+- Main kitchen.
+- Desi.
+- Chinese.
+- BBQ.
+- Fast food.
+- Pizza.
+- Beverages.
+- Desserts.
+- Salad and starters.
+
+Features:
+
+- Automatic item routing to relevant stations.
+- New order sound alerts.
+- New orders.
+- Accepted orders.
+- Preparing orders.
+- Ready orders.
+- Served orders.
+- Cancelled orders.
+- Order timers.
+- Item-level preparation status.
+- Estimated preparation times.
+- Delayed order warnings.
+- Priority orders.
+- Rush orders.
+- Scheduled orders.
+- Special cooking instructions.
+- Allergen alerts.
+- Course management.
+- Hold and fire functionality.
+- Recalled tickets.
+- Kitchen ticket printing.
+- Kitchen performance statistics.
+- Full-screen TV mode.
+- Large touch-friendly controls.
+- Automatic reconnection.
+- Polling fallback if WebSockets fail.
+
+Order updates must be transactional and correctly reflected across the kitchen, waiter, cashier and customer interfaces.
+
+Include explicit allowed state transitions and permissions.
+
+## 13. Waiter dashboard and service requests
+
+Create a mobile-first waiter interface.
+
+Features:
+
+- Assigned tables.
+- Table occupancy.
+- Active orders.
+- Create manual orders.
+- Add items to existing orders.
+- Accept service requests.
+- Complete service requests.
+- Need waiter notifications.
+- Water requests.
+- Tissues requests.
+- Cutlery requests.
+- Bill requests.
+- Assistance requests.
+- Food ready alerts.
+- Delivery confirmation.
+- Table transfer requests.
+- Cleaning requests.
+- Request escalation.
+- Response time tracking.
+- Service history.
+- Waiter performance reports.
+
+Implement locally hosted sound alerts and real-time notifications.
+
+Do not depend on paid push-notification services.
+
+When browser background notifications are restricted, provide an always-open foreground dashboard and visible reconnection status.
+
+## 14. Waiting list and reservation management
+
+Create a complete receptionist dashboard.
+
+Include:
+
+- Add customers to waiting queue.
+- Public queue registration QR.
+- Guest name.
+- Optional contact number.
+- Number of adults and children.
+- Seating preferences.
+- Estimated waiting time.
+- Queue number.
+- Live queue status.
+- Customer-facing queue tracking link.
+- Public reception TV display.
+- Table availability suggestions.
+- Automatic compatible table recommendations.
+- Mark table ready.
+- Notify customers through the local web application.
+- Seat customers.
+- Cancel entries.
+- Mark no-shows.
+- Advance table reservations.
+- Reservation calendar.
+- Booking time slots.
+- Reservation confirmation.
+- Reservation conflict prevention.
+- Walk-in management.
+- Waiting time analytics.
+
+Public queue displays must not expose customer phone numbers or unnecessary personal information.
+
+Estimated waiting times should use actual table turnover information where available and be clearly presented as estimates.
+
+No paid SMS integration is required.
+
+## 15. Payment and cash register management
+
+Support manual payment recording without a payment gateway.
+
+Include:
+
+- Cash.
+- Credit card.
+- Debit card.
+- Raast.
+- Bank transfer.
+- Mobile wallet.
+- Gift voucher.
+- Customer account.
+- Mixed payments.
+- Partial payments.
+- Payment references.
+- Cash register opening.
+- Cash register closing.
+- Opening cash balance.
+- Cash withdrawals.
+- Cash deposits.
+- Petty cash expenses.
+- Cash reconciliation.
+- Expected versus actual cash.
+- Cash shortage and surplus tracking.
+- Shift-wise reports.
+- Cashier accountability.
+- Refund approval.
+- Manager authorization.
+- Financial audit trails.
+
+The customer-facing Request Payment option should notify the cashier or assigned waiter.
+
+Do not mark external payments as automatically verified without a legitimate provider integration.
+
+Manual payment verification must require authorized staff confirmation.
+
+Never store credit card PAN, CVV or other prohibited payment credentials.
+
+## 16. Menu and product management
+
+Create a powerful menu management system with:
+
+- Unlimited categories and subcategories.
+- Product creation.
+- Product duplication.
+- Bulk editing.
+- Bulk price updates.
+- CSV import and export.
+- Images.
+- Multiple variations.
+- Modifier groups.
+- Add-ons.
+- Product sizes.
+- Portion information.
+- Serving capacity.
+- Preparation time.
+- Ingredients.
+- Allergen metadata.
+- Nutrition information where verified.
+- Dietary classification.
+- Spice levels.
+- Cuisine.
+- SKU.
+- Barcode.
+- Product cost.
+- Selling price.
+- Profit margin.
+- Branch-specific pricing.
+- Branch-specific availability.
+- Featured products.
+- Menu scheduling.
+- Seasonal products.
+- Combo meals.
+- Product bundles.
+- Happy hours.
+- Ramadan deals.
+- Breakfast menus.
+- Product activation and deactivation.
+- Sold-out management.
+- Menu version history.
+
+Automatically optimize uploaded menu images and generate local thumbnails.
+
+Include drag-and-drop menu ordering.
+
+## 17. Inventory and recipe management
+
+Create a complete restaurant inventory management system.
+
+Include:
+
+- Raw materials.
+- Ingredients.
+- Finished products.
+- Units of measurement.
+- Unit conversions.
+- Stock locations.
+- Opening stock.
+- Stock receipts.
+- Stock issues.
+- Stock transfers.
+- Stock adjustments.
+- Purchase orders.
+- Goods received notes.
+- Supplier invoices.
+- Batch tracking.
+- Expiry dates.
+- FIFO or documented inventory valuation method.
+- Minimum stock thresholds.
+- Low-stock alerts.
+- Stocktaking.
+- Physical inventory reconciliation.
+- Food wastage.
+- Spoilage.
+- Damaged inventory.
+- Staff consumption.
+- Complimentary meals.
+- Inventory movement history.
+
+### Recipe and bill of materials
+
+Each food item must support recipes with ingredient quantities.
+
+Example:
+
+Chicken Karahi:
+
+- Chicken: 1 kg.
+- Tomatoes: 350 g.
+- Cooking oil: 100 ml.
+- Ginger: 25 g.
+- Garlic: 20 g.
+- Green chillies: 15 g.
+
+When a dish is prepared or reaches the configured deduction stage, automatically deduct ingredients using its saved recipe version.
+
+Implement:
+
+- Recipe costing.
+- Portion costing.
+- Ingredient cost changes.
+- Food cost percentage.
+- Gross profit margin.
+- Yield percentage.
+- Recipe scaling.
+- Ingredient substitution.
+- Modifier-specific ingredient consumption.
+- Production batches.
+
+Prevent duplicate inventory deductions.
+
+Handle cancellations, refunds and wastage according to whether food was actually prepared.
+
+Inventory movements must have a complete audit trail.
+
+## 18. Supplier and purchase management
+
+Include:
+
+- Supplier profiles.
+- Contact information.
+- Supplier payment terms.
+- Purchase quotations.
+- Purchase orders.
+- Goods received notes.
+- Supplier invoices.
+- Outstanding balances.
+- Partial payments.
+- Purchase returns.
+- Supplier credit notes.
+- Purchase history.
+- Supplier price comparison.
+- Purchase approval workflow.
+- Supplier performance reports.
+- Exportable supplier statements.
+
+## 19. Expense and financial management
+
+Include:
+
+- Expense categories.
+- Rent.
+- Electricity.
+- Gas.
+- Utilities.
+- Salaries.
+- Food purchases.
+- Packaging.
+- Maintenance.
+- Marketing.
+- Delivery expenses.
+- Petty cash.
+- Recurring expenses.
+- Expense receipts.
+- Attachments.
+- Approval workflow.
+- Income records.
+- Accounts payable.
+- Customer receivables.
+- Revenue reports.
+- Cost of goods sold.
+- Gross profit.
+- Operating expenses.
+- Estimated operating profit.
+- Daily, weekly, monthly and annual reports.
+
+Use a consistent financial ledger with balanced transaction rules where applicable.
+
+Clearly distinguish operational profit reports from audited financial statements.
+
+## 20. Customer CRM and loyalty system
+
+Customer accounts must remain optional for dine-in ordering.
+
+With appropriate consent, support:
+
+- Customer profiles.
+- Customer order history.
+- Visit frequency.
+- Average spending.
+- Favorite items.
+- Customer segmentation.
+- VIP customers.
+- Birthday information where voluntarily supplied.
+- Loyalty points.
+- Membership tiers.
+- Reward redemption.
+- Gift cards.
+- Discount vouchers.
+- Referral codes.
+- Birthday offers.
+- Customer retention analytics.
+- Inactive customer reports.
+- Customer data export.
+- Customer data deletion requests.
+- Consent management.
+
+Implement a proper points ledger and voucher redemption history.
+
+Do not require paid marketing APIs.
+
+## 21. Marketing and promotions
+
+Create an internal campaign and promotions engine.
+
+Support:
+
+- Percentage discounts.
+- Fixed discounts.
+- Buy one get one.
+- Combo discounts.
+- Family deals.
+- Happy hours.
+- Branch-specific offers.
+- Product-specific offers.
+- Category-specific offers.
+- Minimum order amounts.
+- First-order offers.
+- Limited-time promotions.
+- Coupon codes.
+- Loyalty rewards.
+- Maximum discount limits.
+- Usage restrictions.
+- Campaign start and end dates.
+- Promotion scheduling.
+- Stacking rules.
+- Campaign performance analytics.
+
+Automatically validate all offers on the backend.
+
+Include an optional QR or link-based promotion sharing feature without paid integrations.
+
+## 22. Feedback and Google Reviews
+
+Create a feedback system with:
+
+- Overall experience rating.
+- Food quality.
+- Taste.
+- Food temperature.
+- Staff behavior.
+- Service speed.
+- Cleanliness.
+- Value for money.
+- Written feedback.
+- Complaint category.
+- Anonymous feedback.
+- Optional contact details.
+- Manager follow-up workflow.
+- Complaint resolution status.
+- Internal feedback analytics.
+
+Allow restaurant owners to configure their Google Business Profile review URL.
+
+Display a Google Review button to all customers regardless of their internal rating.
+
+Do not selectively redirect happy customers to Google or discourage negative reviews.
+
+Do not automatically submit reviews on behalf of customers.
+
+Do not claim to retrieve Google Reviews without an appropriate authorized integration.
+
+When internet is unavailable, save internal feedback locally and provide the Google Review link for use when internet connectivity returns.
+
+## 23. Staff management and permissions
+
+Implement granular role-based access control.
+
+Default roles:
+
+- Platform Super Admin.
+- Restaurant Owner.
+- General Manager.
+- Branch Manager.
+- Cashier.
+- Waiter.
+- Receptionist.
+- Chef.
+- Kitchen Staff.
+- Inventory Manager.
+- Purchasing Manager.
+- Accountant.
+- Delivery Staff.
+- Cleaning Staff.
+- Marketing Manager.
+- Support Operator.
+- Customer.
+
+Support custom roles and individual permissions.
+
+Include:
+
+- Staff profiles.
+- Staff activation and deactivation.
+- Employee PIN login for supported terminals.
+- Secure full authentication.
+- Shift scheduling.
+- Attendance.
+- Clock-in and clock-out.
+- Break tracking.
+- Assigned branch.
+- Assigned tables.
+- Staff performance.
+- Sales accountability.
+- Discount permissions.
+- Refund permissions.
+- Order cancellation permissions.
+- Audit trails.
+- Session management.
+
+Employee PINs must be securely hashed and rate-limited.
+
+Privileged operations must require appropriate authentication and authorization.
+
+Never rely on frontend-only permission checks.
+
+## 24. Online ordering, takeaway and delivery
+
+Create a restaurant-branded public ordering website that can be enabled independently.
+
+Features:
+
+- Online menu.
+- Pickup orders.
+- Delivery orders.
+- Guest checkout.
+- Optional customer accounts.
+- Saved addresses.
+- Manual delivery zones.
+- Postal code or area-based delivery charges.
+- Minimum order amounts.
+- Delivery time estimates.
+- Scheduled orders.
+- Delivery staff assignment.
+- Delivery order tracking.
+- Cash on delivery.
+- Manual digital payment confirmation.
+- Order status updates.
+- Pickup token numbers.
+- Public order collection display.
+
+Do not require Google Maps or another paid location API.
+
+Use manually configurable delivery zones and charges.
+
+Public remote ordering must require connectivity to the hosted ordering service. Clearly handle unavailable branches and synchronization delays without falsely confirming orders.
+
+## 25. Reports and analytics
+
+Create real database-driven dashboards for:
+
+- Today's sales.
+- Gross and net sales.
+- Order count.
+- Average order value.
+- Dine-in sales.
+- Takeaway sales.
+- Delivery sales.
+- QR versus manual orders.
+- Peak hours.
+- Peak days.
+- Best-selling dishes.
+- Worst-selling dishes.
+- Highest-profit products.
+- Food cost percentage.
+- Inventory consumption.
+- Stock valuation.
+- Wastage.
+- Discount performance.
+- Refund reports.
+- Tax reports.
+- Payment method breakdown.
+- Waiter performance.
+- Kitchen preparation times.
+- Table turnover.
+- Average dining duration.
+- Customer retention.
+- Waiting list performance.
+- Branch comparisons.
+- Expense breakdown.
+- Gross profit and operating profit.
+- Customer satisfaction.
+
+Support:
+
+- Custom date ranges.
+- Branch filters.
+- Product filters.
+- Category filters.
+- Staff filters.
+- Shift filters.
+- CSV export.
+- Excel-compatible export.
+- PDF export.
+- Printable reports.
+
+Charts must use actual query results.
+
+Do not hardcode chart numbers or fake performance indicators.
+
+## 26. AI restaurant business assistant
+
+Create an optional owner-facing AI analyst.
+
+Allow restaurant owners to ask:
+
+- What were my most profitable dishes this month?
+- Which menu items are underperforming?
+- What were my peak restaurant hours?
+- Which ingredients are frequently wasted?
+- Which waiters have the fastest response times?
+- Which promotions generated the most sales?
+- How much inventory should I prepare for the weekend?
+- Which complaints appear most frequently?
+- How can I improve average order value?
+
+Use predefined, permission-controlled reporting functions.
+
+Do not allow the AI to execute arbitrary SQL against the production database.
+
+AI should explain actual calculated results and never invent business figures.
+
+Include rule-based business insights that remain available offline.
+
+## 27. Printing and hardware integration
+
+Support commonly available restaurant hardware.
+
+Include:
+
+- 58 mm thermal printers.
+- 80 mm thermal printers.
+- Network ESC/POS printers.
+- USB printers through a local print service.
+- Kitchen ticket printers.
+- Cash drawers.
+- Barcode scanners.
+- Kitchen tablets.
+- Customer-facing displays.
+- Reception display screens.
+
+Implement:
+
+- Printer configuration.
+- Printer assignment by kitchen station.
+- Test printing.
+- Receipt templates.
+- Kitchen ticket templates.
+- Printer failure handling.
+- Print queue.
+- Print retries.
+- Duplicate print prevention where supported.
+- Browser printing fallback.
+- PDF receipt fallback.
+
+Document hardware compatibility limitations.
+
+Do not pretend browsers can silently access every USB printer without permissions, drivers or a local printing agent.
+
+Provide the source code for any required local printing service.
+
+## 28. Pakistan-specific configuration
+
+Use Pakistan as the default demonstration market, but make the product internationally configurable.
+
+Include:
+
+- PKR currency.
+- Pakistani phone number formatting.
+- English and Urdu receipts.
+- Configurable provincial and federal taxes.
+- Tax-inclusive and tax-exclusive pricing.
+- Configurable service charges.
+- Restaurant NTN and tax registration fields.
+- Branch registration information.
+- Invoice serial numbering.
+- Cash and Raast payment recording.
+- Configurable fiscal integration architecture.
+
+Prepare modular integration interfaces for applicable FBR, SRB, PRA and other fiscal systems.
+
+Do not claim government certification or statutory compliance without implementing, testing and validating the applicable official requirements.
+
+Fiscal integrations must be optional at the software level, with clear warnings where legally required for the selected restaurant.
+
+## 29. Notification center
+
+Create an internal notification system for:
+
+- New orders.
+- Order cancellations.
+- Ready orders.
+- Delayed orders.
+- Waiter requests.
+- Bill requests.
+- Low stock.
+- Expiring ingredients.
+- Reservation arrivals.
+- Waiting queue updates.
+- Refund requests.
+- Discount approval requests.
+- Shift closing.
+- Failed printing.
+- Server problems.
+- Backup failures.
+- Synchronization failures.
+- Customer complaints.
+
+Include notification history, unread counts, role-based visibility, acknowledgment, configurable sounds and severity levels.
+
+Use local WebSockets and polling fallback.
+
+## 30. UI/UX and design system
+
+The application must look like premium commercial software, not a generic AI-generated admin template.
+
+Use the following color theme:
+
+- Primary accent: #F04A22.
+- Primary text: #101010.
+- Warm canvas: #FCF8EF.
+- Secondary canvas: #FAF7F0.
+- Workspace surfaces: #FFFFFF.
+- Borders: #E6E0D3.
+
+Typography:
+
+- Space Grotesk for headings.
+- Manrope for interface text.
+- JetBrains Mono for order IDs and technical values.
+- Appropriate locally bundled Urdu typography with proper RTL support.
+
+Include locally hosted font files only where licensing permits redistribution.
+
+Design requirements:
+
+- Professional light mode.
+- Professional dark mode.
+- Responsive sidebar.
+- Collapsible navigation.
+- Mobile bottom navigation where appropriate.
+- Global search.
+- Command palette.
+- Breadcrumbs.
+- Notification center.
+- User profile menu.
+- Reusable data tables.
+- Advanced filtering.
+- Pagination.
+- Form validation.
+- Skeleton loading.
+- Meaningful empty states.
+- Error states.
+- Success confirmations.
+- Accessible dialogs.
+- Consistent spacing.
+- Functional keyboard shortcuts.
+- Touch-friendly POS controls.
+- High-contrast kitchen screens.
+
+The customer-facing menu should use each restaurant's branding, not mandatory platform branding.
+
+Avoid unnecessary gradients, excessive rounded cards, excessive animations and decorative elements that reduce operational efficiency.
+
+All screens must be designed for actual restaurant staff working under time pressure.
+
+## 31. Database architecture
+
+Design a normalized relational database with a documented entity relationship diagram.
+
+Include appropriate tables for:
+
+- Tenants.
+- Restaurants.
+- Branches.
+- Users.
+- Roles.
+- Permissions.
+- Staff.
+- Shifts.
+- Attendance.
+- Customers.
+- Customer consent.
+- Floors.
+- Tables.
+- Table sessions.
+- Menu categories.
+- Products.
+- Product translations.
+- Product variations.
+- Modifier groups.
+- Modifiers.
+- Recipes.
+- Ingredients.
+- Units.
+- Inventory locations.
+- Inventory movements.
+- Stock batches.
+- Suppliers.
+- Purchase orders.
+- Purchase items.
+- Expenses.
+- Orders.
+- Order items.
+- Order item modifiers.
+- Order status history.
+- Kitchen stations.
+- Kitchen tickets.
+- Invoices.
+- Invoice items.
+- Payments.
+- Refunds.
+- Financial ledger.
+- Cash registers.
+- Cash sessions.
+- Cash movements.
+- Waiting lists.
+- Reservations.
+- Service requests.
+- Feedback.
+- Loyalty transactions.
+- Promotions.
+- Coupons.
+- Gift cards.
+- Notifications.
+- Print jobs.
+- Audit logs.
+- AI request logs.
+- Synchronization events.
+- Outbox events.
+- Idempotency records.
+- Application settings.
+- Feature flags.
+- Backups.
+- Subscription plans.
+- Licenses.
+- Support tickets.
+
+Add additional tables where necessary.
+
+Include proper constraints, tenant indexes, unique identifiers, transactional integrity, deletion rules and historical records.
+
+Prevent duplicate transactions, incorrect stock deductions, inconsistent invoices and race conditions.
+
+## 32. Realistic dummy data and demonstration mode
+
+Populate the software with comprehensive, realistic demonstration data.
+
+Create three fictional restaurant businesses:
+
+1. Urban Spice — Pakistani and continental restaurant.
+2. Wok & Flame — Chinese and Asian restaurant.
+3. Brew District — Cafe and coffee shop.
+
+Create at least five branches across these demo businesses.
+
+Include:
+
+- 60 tables across multiple floors and branches.
+- At least 100 menu products in total.
+- At least 15 menu categories.
+- At least 50 ingredients.
+- At least 70 complete recipes.
+- At least 100 product modifiers and variations.
+- At least 30 staff accounts.
+- At least 100 fictional customers.
+- At least 500 historical orders.
+- At least 30 active or recent orders.
+- At least 15 waiting queue entries.
+- At least 30 reservations.
+- At least 100 feedback records.
+- At least 15 suppliers.
+- At least 50 purchase records.
+- At least 100 expense records.
+- At least 15 promotions.
+- At least 20 loyalty rewards.
+- At least 90 days of historical sales data.
+- Example refunds, cancellations and split bills.
+- Example cash register shifts.
+- Example inventory shortages.
+- Example delayed kitchen orders.
+
+### Demo menu categories
+
+Include:
+
+- Starters.
+- Soups.
+- Salads.
+- Chicken.
+- Beef.
+- Mutton.
+- Karahi.
+- Handi.
+- BBQ.
+- Biryani.
+- Chinese.
+- Rice and noodles.
+- Burgers.
+- Sandwiches.
+- Pizza.
+- Pasta.
+- Family platters.
+- Kids meals.
+- Desserts.
+- Beverages.
+- Tea.
+- Coffee.
+- Breakfast.
+- Deals.
+
+Add realistic products such as Chicken Karahi, Mutton Karahi, Chicken Handi, Chicken Biryani, Malai Boti, Seekh Kebab, Chicken Manchurian, Chicken Chow Mein, Egg Fried Rice, Zinger Burger, Beef Burger, Loaded Fries, Alfredo Pasta, Fajita Pizza, Chocolate Brownie, Cold Coffee and Karak Chai.
+
+Give each product appropriate:
+
+- PKR pricing.
+- Food description.
+- English name.
+- Urdu name.
+- Roman Urdu name.
+- Cuisine.
+- Spice level.
+- Serving size.
+- Preparation time.
+- Ingredients.
+- Modifiers.
+- Allergens where known.
+- Recipe.
+- Cost price.
+- Availability.
+- Kitchen station.
+- Dietary metadata.
+
+Bundle original, generated or appropriately licensed demonstration images locally.
+
+If actual food photography cannot be provided, use clearly identified local placeholders rather than broken URLs or external image dependencies.
+
+Generate demo data using reproducible seeders.
+
+Ensure demo financial totals, invoices, payments, inventory movements and reports reconcile correctly.
+
+Provide a separate Demo Mode and Production Mode.
+
+Production installation must never automatically create dummy customer records or default insecure staff accounts.
+
+Include a safe demo reset command that refuses to execute against production data.
+
+## 33. Security and data protection
+
+Implement production-grade security controls:
+
+- Secure authentication.
+- Strong password hashing.
+- Role-based authorization.
+- Tenant isolation.
+- Branch isolation.
+- CSRF protection.
+- XSS protection.
+- SQL injection prevention.
+- Rate limiting.
+- Secure cookies.
+- Secure session management.
+- Session revocation.
+- Input validation.
+- Output escaping.
+- Secure file uploads.
+- File size restrictions.
+- File type verification.
+- Content Security Policy.
+- HTTPS support.
+- Security headers.
+- Login attempt tracking.
+- Brute-force protection.
+- Account lockout policies.
+- Optional TOTP two-factor authentication.
+- Recovery codes.
+- Secret encryption.
+- Environment-based secrets.
+- Password reset workflow that supports self-hosted operation.
+- Dependency vulnerability scanning.
+- Sensitive log redaction.
+- Data retention controls.
+- Customer privacy controls.
+
+Separate publicly accessible customer routes from privileged staff and administrator routes.
+
+Do not allow a customer-connected Wi-Fi device to access the database, internal services or administrative network interfaces.
+
+Record security-sensitive events in an append-only application audit log with restricted access.
+
+Never expose stack traces, credentials or database configuration in production responses.
+
+## 34. Reliability and transaction integrity
+
+Handle realistic operational failure scenarios:
+
+- Two customers ordering simultaneously.
+- Two waiters updating the same table.
+- Duplicate checkout requests.
+- Repeated payment submissions.
+- Network interruptions.
+- Internet disconnection.
+- Local Wi-Fi disconnection.
+- Server restart.
+- Database restart.
+- Kitchen display reconnection.
+- Cashier browser refresh.
+- Printer disconnection.
+- Groq API failure.
+- Groq rate-limit exhaustion.
+- Menu price changes while an item is in the cart.
+- Product sold out before checkout.
+- Table session expiry.
+- Concurrent stock deduction.
+- Refund after food preparation.
+- Interrupted synchronization.
+- Invalid QR identifier.
+- Closed table session.
+- Unauthorized discount.
+- Cross-tenant access attempts.
+
+Use database transactions, appropriate locks, unique constraints, idempotency keys and explicit state machines.
+
+Ensure inventory, orders, payments and invoices remain consistent.
+
+Do not simulate successful transactions when a dependency has failed.
+
+## 35. Backup and disaster recovery
+
+Include:
+
+- Automated database backups.
+- Manual backup creation.
+- Configurable backup schedules.
+- Backup retention.
+- Encrypted backup option.
+- Local backup storage.
+- Optional secondary storage.
+- Database restoration.
+- Application configuration backup.
+- Menu image backup.
+- Backup integrity checks.
+- Backup history.
+- Restore validation.
+- Disaster recovery documentation.
+- Server migration documentation.
+
+Provide actual backup and restoration scripts.
+
+Include automated restore tests using an isolated database.
+
+Explain recovery point and recovery time limitations.
+
+Recommend appropriate UPS and secondary backup arrangements for live restaurants.
+
+## 36. System settings
+
+Create a centralized settings area for:
+
+- General business information.
+- Restaurant branding.
+- Branch settings.
+- Currency.
+- Timezone.
+- Languages.
+- Business hours.
+- Tax rates.
+- Invoice numbering.
+- Receipt templates.
+- Table session policies.
+- Order confirmation rules.
+- Kitchen routing.
+- Inventory deduction rules.
+- Payment methods.
+- Printer configuration.
+- Notifications.
+- Sound alerts.
+- Customer privacy.
+- Loyalty settings.
+- Google Review URL.
+- Groq API.
+- Offline configuration.
+- Local server configuration.
+- Cloud synchronization.
+- Security.
+- Backups.
+- Data import and export.
+- Feature flags.
+- Audit logs.
+- Application version.
+- Update management.
+
+Settings must be validated, permission-controlled, persisted and reflected in the relevant workflows.
+
+## 37. Required screens
+
+Generate all necessary routes and working pages, including:
+
+### Authentication
+
+Login, PIN login, password reset, two-factor authentication, session management and account settings.
+
+### Super Admin
+
+Dashboard, restaurants, branches, subscriptions, licenses, feature flags, system monitoring, support tickets, backups, synchronization monitoring and settings.
+
+### Restaurant Admin
+
+Dashboard, menu, products, categories, modifiers, recipes, branches, floors, tables, QR generator, orders, invoices, payments, refunds, waiting list, reservations, inventory, suppliers, purchases, expenses, customers, loyalty, promotions, staff, roles, attendance, feedback, reports, AI insights, printers, notifications, settings, audit logs and backups.
+
+### Operational interfaces
+
+Cashier POS, kitchen display, waiter dashboard, receptionist dashboard, delivery dashboard, collection display, reception queue display and customer-facing bill display.
+
+### Customer interfaces
+
+Wi-Fi instructions, QR menu, AI recommendations, food details, cart, checkout, order confirmation, live tracking, service requests, bill request, feedback, Google Review link, waiting queue tracking, reservations and online ordering.
+
+## 38. Project structure and deliverables
+
+Create a maintainable monorepo with a structure similar to:
+
+```text
+restaurant-os/
+├── apps/
+│   ├── frontend/
+│   │   ├── public/
+│   │   ├── src/
+│   │   │   ├── assets/
+│   │   │   ├── components/
+│   │   │   ├── features/
+│   │   │   ├── layouts/
+│   │   │   ├── pages/
+│   │   │   ├── hooks/
+│   │   │   ├── services/
+│   │   │   ├── stores/
+│   │   │   ├── offline/
+│   │   │   ├── i18n/
+│   │   │   ├── types/
+│   │   │   ├── routes/
+│   │   │   └── utils/
+│   │   └── tests/
+│   ├── backend/
+│   │   ├── app/
+│   │   ├── bootstrap/
+│   │   ├── config/
+│   │   ├── database/
+│   │   │   ├── migrations/
+│   │   │   ├── factories/
+│   │   │   └── seeders/
+│   │   ├── routes/
+│   │   ├── storage/
+│   │   └── tests/
+│   └── print-agent/
+├── packages/
+│   ├── shared-types/
+│   └── design-tokens/
+├── infrastructure/
+│   ├── docker/
+│   ├── nginx/
+│   ├── local-server/
+│   └── cloud/
+├── scripts/
+│   ├── install/
+│   ├── backup/
+│   ├── restore/
+│   ├── deploy/
+│   └── maintenance/
+├── tests/
+│   ├── e2e/
+│   ├── security/
+│   ├── performance/
+│   └── offline/
+├── docs/
+├── .env.example
+├── .gitignore
+├── docker-compose.yml
+├── docker-compose.production.yml
+├── README.md
+├── ARCHITECTURE.md
+├── SECURITY.md
+├── CHANGELOG.md
+├── LICENSE
+└── THIRD_PARTY_NOTICES.md
+```
+
+Adapt the structure where necessary to comply with framework conventions.
+
+Include all actual configuration files, assets, dependency manifests and lockfiles.
+
+Provide:
+
+- Complete frontend source.
+- Complete backend source.
+- Complete database migrations.
+- Database schema documentation.
+- ER diagram.
+- All seeders.
+- Demo data.
+- Local assets.
+- Complete translations.
+- Docker configurations.
+- Nginx configurations.
+- Environment templates.
+- Local server setup scripts.
+- Cloud deployment scripts.
+- API documentation.
+- Installation documentation.
+- User manuals.
+- Staff training documentation.
+- Printer setup documentation.
+- Network setup documentation.
+- Backup and restore documentation.
+- Troubleshooting guide.
+- Testing documentation.
+- Security checklist.
+- Release notes.
+
+Do not bundle real credentials, API keys or production customer data.
+
+## 39. Installation and deployment experience
+
+Create straightforward installation methods.
+
+Provide installation scripts suitable for:
+
+- Windows development environments.
+- Linux development environments.
+- Linux local restaurant servers.
+- Self-hosted VPS environments.
+- Docker-based deployment.
+
+The installation process should:
+
+1. Validate system requirements.
+2. Create required environment configuration.
+3. Generate application secrets.
+4. Start infrastructure services.
+5. Install or load application dependencies.
+6. Initialize the database.
+7. Run migrations.
+8. Build frontend assets.
+9. Configure queues.
+10. Configure real-time services.
+11. Configure storage.
+12. Create an authorized administrator account.
+13. Offer optional demo installation.
+14. Run health checks.
+15. Display application URLs.
+16. Display local network access instructions.
+
+Provide a simple documented command to start the complete demo system, preferably:
+
+```bash
+docker compose up -d --build
+```
+
+Document any required initial setup steps.
+
+Provide separate production deployment instructions.
+
+Where feasible, provide scripts to export and import container images so the software can be installed at a restaurant without downloading dependencies during installation.
+
+## 40. Automated testing
+
+Implement comprehensive testing using appropriate frameworks such as PHPUnit or Pest, Vitest and Playwright.
+
+Include:
+
+- Unit tests.
+- API integration tests.
+- Database tests.
+- Authentication tests.
+- Permission tests.
+- Tenant isolation tests.
+- Financial calculation tests.
+- Inventory tests.
+- Order lifecycle tests.
+- Payment tests.
+- Refund tests.
+- Promotion tests.
+- AI recommendation tests.
+- Offline recommendation tests.
+- Offline ordering tests.
+- Real-time communication tests.
+- Synchronization tests.
+- Browser end-to-end tests.
+- Mobile responsive tests.
+- Accessibility tests.
+- RTL tests.
+- Printer queue tests.
+- Backup and restore tests.
+- Concurrent ordering tests.
+- Performance tests.
+- Security regression tests.
+
+Test a realistic restaurant scenario with multiple tables, simultaneous customers, active kitchen stations and multiple staff devices.
+
+Specifically distinguish:
+
+- WAN internet disconnected while LAN remains available.
+- First-time customer loading the local menu during WAN outage.
+- Complete customer network disconnection.
+- Local server failure.
+- Reconnection and pending order synchronization.
+
+Do not incorrectly use a completely offline browser simulation as the only test of WAN-independent restaurant operation.
+
+## 41. Mandatory end-to-end acceptance test
+
+Demonstrate and test this complete workflow:
+
+1. Install the software from a clean environment.
+2. Create a demo restaurant.
+3. Create a branch.
+4. Configure restaurant Wi-Fi and local server access.
+5. Create a table.
+6. Generate its QR code.
+7. Open a table session.
+8. Disconnect WAN internet while preserving the LAN.
+9. Scan the table QR code from a fresh customer browser.
+10. Open the digital menu.
+11. Select Roman Urdu.
+12. Use the offline meal recommendation engine.
+13. Receive recommendations for five people within a selected budget.
+14. Add the recommended meal to the cart.
+15. Customize the food.
+16. Place the order.
+17. Confirm the order is saved locally.
+18. Verify the kitchen receives the order.
+19. Verify the cashier receives the table order.
+20. Start preparing food.
+21. Mark food ready.
+22. Notify the waiter.
+23. Mark food served.
+24. Submit a waiter request.
+25. Complete the request.
+26. Request the bill.
+27. Split the bill between two customers.
+28. Record a cash payment.
+29. Record a manually verified digital payment.
+30. Finalize the invoice.
+31. Generate a printable receipt.
+32. Confirm correct inventory deductions.
+33. Submit internal customer feedback.
+34. Close the table session.
+35. Mark the table as cleaning.
+36. Make the table available.
+37. Assign the next party from the waiting queue.
+38. Verify accurate sales and profit reports.
+39. Restore WAN internet.
+40. Verify optional cloud synchronization without duplicate transactions.
+
+This workflow must use actual application functionality and real database records.
+
+Record test results and any manual hardware or network verification still required.
+
+## 42. Production readiness standards
+
+Before declaring the system production-ready:
+
+- Run all available automated tests.
+- Fix failing tests.
+- Run frontend type checks.
+- Run backend static analysis.
+- Run code linting.
+- Verify production builds.
+- Review security-sensitive code.
+- Review dependency vulnerabilities.
+- Verify database migrations.
+- Verify fresh installation.
+- Verify backup restoration.
+- Verify offline workflows.
+- Verify tenant isolation.
+- Verify financial integrity.
+- Verify inventory integrity.
+- Verify error handling.
+- Verify mobile responsiveness.
+- Verify Urdu RTL rendering.
+- Verify accessible interface behavior.
+- Verify real-time reconnection.
+- Verify all required navigation routes.
+- Verify all required functional buttons.
+- Verify that no mandatory external runtime dependencies remain.
+
+Produce a final Production Readiness Report containing:
+
+- Implemented features.
+- Completed tests.
+- Actual test results.
+- Failed tests, if any.
+- Known limitations.
+- Hardware tests still required.
+- Security findings.
+- Deployment requirements.
+- Performance findings.
+- Offline capabilities.
+- Fiscal integration status.
+- Operational risks.
+- Remaining production deployment checks.
+
+Never invent test results.
+
+Never mark an untested feature as verified.
+
+Use the status "Production candidate — pending deployment validation" where real restaurant hardware, networking, security review or statutory validation remains outstanding.
+
+## 43. Development execution instructions
+
+Do not respond with only a project plan or theoretical explanation.
+
+If you have filesystem and terminal access, create the actual project files directly.
+
+Begin by:
+
+1. Inspecting the available development environment.
+2. Creating an implementation plan and requirements matrix.
+3. Creating the architecture and database design.
+4. Initializing the repository.
+5. Implementing the backend foundation.
+6. Implementing the frontend design system.
+7. Implementing authentication and tenant isolation.
+8. Implementing local networking and offline infrastructure.
+9. Implementing the core order, kitchen and payment workflows.
+10. Implementing every remaining module.
+11. Creating seeders and demo assets.
+12. Running migrations.
+13. Starting the application.
+14. Running automated tests.
+15. Fixing errors.
+16. Producing deployment documentation.
+17. Packaging the complete source code.
+
+Maintain an IMPLEMENTATION_STATUS.md file mapping every requirement to its implementation files, routes, tests and current completion status.
+
+Create a TASKS.md file that persists progress across context limits.
+
+Do not silently skip complex modules.
+
+If execution limits prevent completion in a single context window, preserve the working repository and update the implementation checklist with precise next actions. Continue from existing code rather than regenerating or overwriting completed work.
+
+Do not remove existing functionality when implementing new features.
+
+Do not replace actual implementations with placeholders to make tests pass.
+
+Use clean, maintainable, modular, scalable code.
+
+Make reasonable technical decisions independently and document them in architecture decision records.
+
+Only request clarification when a missing external credential, hardware detail or essential deployment constraint genuinely prevents further progress.
+
+## 44. Final deliverables
+
+When development is complete, provide:
+
+1. Complete working project folder.
+2. Complete source code ZIP archive.
+3. Installation scripts.
+4. Database migrations and seeders.
+5. Demo database and locally bundled assets.
+6. Demo account access instructions.
+7. Docker deployment package.
+8. Architecture and database diagrams.
+9. API documentation.
+10. Installation and deployment manuals.
+11. Restaurant staff user guides.
+12. Offline networking setup guide.
+13. Automated testing report.
+14. Security review report.
+15. Production Readiness Report.
+16. Backup and recovery package.
+17. Feature completion matrix.
+18. Software version and changelog.
+19. Local access URLs.
+20. Exact startup commands.
+
+Exclude unnecessary generated caches, development dependencies, secret environment files and actual private data from the downloadable source archive.
+
+The final application must be a genuine, functional Restaurant Operating System capable of handling day-to-day restaurant operations with or without external internet connectivity, provided the required local infrastructure remains operational.
+
+Build it as a serious commercial product that can compete with established restaurant management platforms.
+
+Start implementation now.

@@ -1,0 +1,5 @@
+.env
+certs/
+backups/
+**/node_modules/
+**/vendor/

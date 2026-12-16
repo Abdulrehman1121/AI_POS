@@ -1,0 +1,22 @@
+
+  POST       api/guest/orders .............................. routes/api.php:21
+  GET|HEAD   api/guest/orders .............................. routes/api.php:22
+  POST       api/guest/service ............................. routes/api.php:23
+  POST       api/login ...................................... routes/api.php:7
+  POST       api/logout .................................... routes/api.php:27
+  GET|HEAD   api/menu/{qr} ................................. routes/api.php:17
+  POST       api/menu/{qr}/join ............................ routes/api.php:18
+  POST       api/staff/invoices/{id}/pay ................... routes/api.php:35
+  GET|HEAD   api/staff/menu ................................ routes/api.php:28
+  GET|HEAD   api/staff/orders .............................. routes/api.php:31
+  POST       api/staff/orders .............................. routes/api.php:32
+  POST       api/staff/orders/{id}/invoice ................. routes/api.php:34
+  POST       api/staff/orders/{id}/transition .............. routes/api.php:33
+  POST       api/staff/payments/{id}/verify ................ routes/api.php:36
+  GET|HEAD   api/staff/service ............................. routes/api.php:37
+  POST       api/staff/service/{id}/complete ............... routes/api.php:38
+  GET|HEAD   api/staff/tables .............................. routes/api.php:29
+  POST       api/staff/tables/{id}/open .................... routes/api.php:30
+
+                                                           Showing [18] routes
+

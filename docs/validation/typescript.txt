@@ -1,0 +1,2 @@
+/opt/nvm/versions/node/v22.16.0/bin/tsc
+EXIT=0

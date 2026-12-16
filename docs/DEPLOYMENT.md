@@ -1,0 +1,6 @@
+# Deployment engineering increment (not approved for live use)
+Install Docker Engine and Compose on a Linux host. Obtain a trusted certificate for a controlled hostname and place fullchain.pem and privkey.pem in certs/. Configure local DNS to resolve that hostname to the edge server. Guest VLAN must permit HTTPS to the edge only, not staff devices or database. The current application does not separate staff routes by network; enforce this separately before live use.
+
+Create a root .env with APP_URL=https://your-controlled-hostname, APP_KEY=base64:<32 random bytes encoded as base64>, DB_PASSWORD and DB_ROOT_PASSWORD (independent random secrets). Restrict file permissions. Run docker compose build, docker compose up -d db, docker compose run --rm backend php artisan migrate --force, then docker compose up -d. Check /up and logs. No production onboarding command is implemented; do not expose this deployment to customers yet.
+
+Run scripts/backup/database.sh for a database-only backup. It does not back up uploaded files or secrets; preserve those separately. Restore verification and disaster recovery remain outstanding. Certificate renewal requires connectivity before expiry. Test fresh mobile browsers with WAN disconnected and LAN intact.

@@ -1,0 +1,264 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Models\DiningTable;
+use App\Models\Invoice;
+use App\Models\JoinRequest;
+use App\Models\Order;
+use App\Models\SessionDevice;
+use App\Models\TableSession;
+use App\Support\DomainException;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+
+final class TableSessionService
+{
+    public function __construct(
+        private readonly SettingStore $settings,
+        private readonly TableState $tables,
+        private readonly AuditLogger $audit,
+    ) {}
+
+    /** @return array{session: TableSession, token: string, pin: string} */
+    public function open(DiningTable $table, ?int $userId, int $guests = 1, bool $staff = false): array
+    {
+        return DB::transaction(function () use ($table, $userId, $guests, $staff) {
+            $locked = DiningTable::withoutGlobalScopes()->whereKey($table->id)->lockForUpdate()->firstOrFail();
+            $open = TableSession::withoutGlobalScopes()
+                ->where('dining_table_id', $locked->id)
+                ->where('status', 'open')
+                ->lockForUpdate()
+                ->first();
+            if ($open) {
+                throw new DomainException('This table already has an open session.', 409);
+            }
+            if (! $staff && ! $this->settings->get('allow_guest_session', (int) $locked->restaurant_id, (int) $locked->branch_id)) {
+                throw new DomainException('Ask a member of staff to open this table.', 403);
+            }
+            if ($locked->occupancy === 'out_of_service') {
+                throw new DomainException('This table is out of service.');
+            }
+
+            $pin = (string) random_int(1000, 9999);
+            $minutes = max(15, (int) $this->settings->get('session_minutes', (int) $locked->restaurant_id, (int) $locked->branch_id));
+            $session = TableSession::withoutGlobalScopes()->create([
+                'restaurant_id' => $locked->restaurant_id,
+                'branch_id' => $locked->branch_id,
+                'dining_table_id' => $locked->id,
+                'public_id' => (string) Str::uuid(),
+                'status' => 'open',
+                'pin_hash' => Hash::make($pin),
+                'guest_count' => max(1, $guests),
+                'adults' => max(1, $guests),
+                'opened_by' => $userId,
+                'opened_at' => now(),
+                'expires_at' => now()->addMinutes($minutes),
+            ]);
+            $token = $this->issueDevice($session, 'Guest');
+            $locked->occupancy = 'occupied';
+            $locked->save();
+            $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.opened', 'table_session', (int) $session->id);
+
+            return ['session' => $session, 'token' => $token, 'pin' => $pin];
+        });
+    }
+
+    /** @return array{session: TableSession, token: string} */
+    public function join(DiningTable $table, string $pin): array
+    {
+        return DB::transaction(function () use ($table, $pin) {
+            $session = $this->lockOpen($table);
+            $this->assertPin($session, $pin);
+            $token = $this->issueDevice($session, 'Guest');
+
+            return ['session' => $session, 'token' => $token];
+        });
+    }
+
+    /** @return array{request_id: int, poll_secret: string} */
+    public function requestJoin(DiningTable $table): array
+    {
+        $secret = Str::random(40);
+        $request = JoinRequest::withoutGlobalScopes()->create([
+            'restaurant_id' => $table->restaurant_id,
+            'dining_table_id' => $table->id,
+            'secret_hash' => hash('sha256', $secret),
+            'status' => 'pending',
+            'expires_at' => now()->addMinutes(20),
+        ]);
+
+        return ['request_id' => (int) $request->id, 'poll_secret' => $secret];
+    }
+
+    /** @return array{status: string, token?: string, pin?: string} */
+    public function pollJoin(int $requestId, string $secret): array
+    {
+        $request = JoinRequest::withoutGlobalScopes()->find($requestId);
+        if (! $request || ! hash_equals($request->secret_hash, hash('sha256', $secret))) {
+            throw new DomainException('Join request was not found.', 404);
+        }
+        if ($request->expires_at->isPast() && $request->status === 'pending') {
+            $request->status = 'denied';
+            $request->save();
+        }
+        if ($request->status !== 'approved' || ! $request->issued_token) {
+            return ['status' => $request->status];
+        }
+        $token = Crypt::decryptString($request->issued_token);
+        $request->issued_token = null;
+        $request->save();
+
+        return ['status' => 'approved', 'token' => $token];
+    }
+
+    /** @return array{session: TableSession, token: string, pin: string} */
+    public function approveJoin(JoinRequest $request, ?int $userId): array
+    {
+        return DB::transaction(function () use ($request, $userId) {
+            $table = DiningTable::withoutGlobalScopes()->findOrFail($request->dining_table_id);
+            $open = TableSession::withoutGlobalScopes()
+                ->where('dining_table_id', $table->id)
+                ->where('status', 'open')
+                ->first();
+            if ($open) {
+                $pin = (string) random_int(1000, 9999);
+                $open->pin_hash = Hash::make($pin);
+                $open->pin_attempts = 0;
+                $open->pin_locked_until = null;
+                $open->save();
+                $token = $this->issueDevice($open, 'Approved guest');
+                $session = $open;
+            } else {
+                $opened = $this->open($table, $userId, 1, true);
+                $session = $opened['session'];
+                $token = $opened['token'];
+                $pin = $opened['pin'];
+            }
+            $request->status = 'approved';
+            $request->issued_token = Crypt::encryptString($token);
+            $request->save();
+
+            return ['session' => $session, 'token' => $token, 'pin' => $pin];
+        });
+    }
+
+    /** @return array{device: SessionDevice, session: TableSession, table: DiningTable} */
+    public function authenticate(string $token): array
+    {
+        $device = SessionDevice::query()->where('token_hash', hash('sha256', $token))->whereNull('revoked_at')->first();
+        if (! $device) {
+            throw new DomainException('Table session is not valid.', 401);
+        }
+        $session = TableSession::withoutGlobalScopes()->find($device->table_session_id);
+        if (! $session || $session->status !== 'open') {
+            throw new DomainException('This table session is closed.', 401);
+        }
+        if ($session->expires_at && $session->expires_at->isPast()) {
+            throw new DomainException('This table session has expired.', 401);
+        }
+        $device->last_seen_at = now();
+        $device->save();
+        $table = DiningTable::withoutGlobalScopes()->findOrFail($session->dining_table_id);
+
+        return ['device' => $device, 'session' => $session, 'table' => $table];
+    }
+
+    public function close(TableSession $session, ?int $userId, bool $force = false): void
+    {
+        DB::transaction(function () use ($session, $userId, $force) {
+            $locked = TableSession::withoutGlobalScopes()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status !== 'open') {
+                throw new DomainException('Session is already closed.');
+            }
+            $orderIds = Order::withoutGlobalScopes()->where('table_session_id', $locked->id)->pluck('id');
+            $due = Invoice::withoutGlobalScopes()
+                ->whereIn('order_id', $orderIds)
+                ->where('status', '!=', 'void')
+                ->get()
+                ->sum(fn (Invoice $invoice) => (int) $invoice->total_minor - (int) $invoice->paid_minor);
+            $unbilled = Order::withoutGlobalScopes()
+                ->where('table_session_id', $locked->id)
+                ->whereNotIn('status', ['cancelled', 'held', 'completed'])
+                ->whereDoesntHave('invoices', fn ($query) => $query->where('status', '!=', 'void'))
+                ->exists();
+            if (! $force && ($due > 0 || $unbilled)) {
+                throw new DomainException('Settle the bill before closing this table.');
+            }
+            $locked->status = 'closed';
+            $locked->closed_at = now();
+            $locked->save();
+            SessionDevice::query()->where('table_session_id', $locked->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
+            $table = DiningTable::withoutGlobalScopes()->findOrFail($locked->dining_table_id);
+            $table->occupancy = 'cleaning';
+            $table->order_state = 'none';
+            $table->payment_state = 'none';
+            $table->save();
+            $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.closed', 'table_session', (int) $locked->id);
+        });
+    }
+
+    public function markAvailable(DiningTable $table): void
+    {
+        if (TableSession::withoutGlobalScopes()->where('dining_table_id', $table->id)->where('status', 'open')->exists()) {
+            throw new DomainException('Close the active session before freeing this table.');
+        }
+        $table->occupancy = 'available';
+        $table->order_state = 'none';
+        $table->payment_state = 'none';
+        $table->save();
+    }
+
+    private function lockOpen(DiningTable $table): TableSession
+    {
+        $session = TableSession::withoutGlobalScopes()
+            ->where('dining_table_id', $table->id)
+            ->where('status', 'open')
+            ->lockForUpdate()
+            ->first();
+        if (! $session) {
+            throw new DomainException('There is no open session at this table.', 404);
+        }
+        if ($session->expires_at && $session->expires_at->isPast()) {
+            throw new DomainException('This table session has expired.', 401);
+        }
+
+        return $session;
+    }
+
+    private function assertPin(TableSession $session, string $pin): void
+    {
+        if ($session->pin_locked_until && $session->pin_locked_until->isFuture()) {
+            throw new DomainException('Too many PIN attempts. Ask staff for help.', 429);
+        }
+        if (! $session->pin_hash || ! Hash::check($pin, $session->pin_hash)) {
+            $session->pin_attempts++;
+            if ($session->pin_attempts >= 5) {
+                $session->pin_attempts = 0;
+                $session->pin_locked_until = now()->addMinutes(10);
+            }
+            $session->save();
+            throw new DomainException('Incorrect table PIN.');
+        }
+        $session->pin_attempts = 0;
+        $session->pin_locked_until = null;
+        $session->save();
+    }
+
+    private function issueDevice(TableSession $session, string $label): string
+    {
+        $token = Str::random(48);
+        SessionDevice::query()->create([
+            'table_session_id' => $session->id,
+            'token_hash' => hash('sha256', $token),
+            'label' => $label,
+            'last_seen_at' => now(),
+        ]);
+
+        return $token;
+    }
+}
