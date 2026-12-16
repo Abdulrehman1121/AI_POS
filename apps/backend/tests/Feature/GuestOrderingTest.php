@@ -1,0 +1,158 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Models\DiningTable;
+use App\Models\Product;
+use App\Models\ProductBranchPrice;
+use App\Models\TableSession;
+use App\Models\User;
+use Database\Seeders\RestaurantDemoSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+class GuestOrderingTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private DiningTable $table;
+
+    private Product $product;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        putenv('RESTAURANT_DEMO_PASSWORD=local-validation-only');
+        $this->seed(RestaurantDemoSeeder::class);
+        $owner = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $this->table = DiningTable::query()->where('branch_id', $owner->branch_id)->firstOrFail();
+        $this->product = Product::query()->where('restaurant_id', $owner->restaurant_id)->firstOrFail();
+    }
+
+    public function test_guest_retries_create_one_order_and_one_kitchen_ticket(): void
+    {
+        $token = $this->joinTable();
+        $payload = [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [[
+                'product_id' => $this->product->id,
+                'qty' => 2,
+                'expected_unit_price_minor' => (int) $this->product->price_minor,
+                'note' => 'Serve separately',
+            ]],
+        ];
+
+        $first = $this->withToken($token)->postJson('/api/guest/orders', $payload)
+            ->assertOk()->assertJsonPath('replay', false)
+            ->assertJsonPath('order.items.0.note', 'Serve separately');
+        $this->withToken($token)->postJson('/api/guest/orders', $payload)
+            ->assertOk()->assertJsonPath('replay', true)
+            ->assertJsonPath('order.id', $first->json('order.id'));
+
+        $this->assertDatabaseCount('orders', 1);
+        $this->assertDatabaseCount('kitchen_tickets', 1);
+        $this->assertDatabaseCount('order_items', 1);
+    }
+
+    public function test_preparation_deducts_demo_recipe_stock_once(): void
+    {
+        $opened = $this->openTable();
+        $token = $this->postJson('/api/menu/'.$this->table->public_id.'/join', ['pin' => $opened['pin']])
+            ->assertOk()->json('token');
+        $created = $this->withToken($token)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $this->product->id, 'qty' => 2]],
+        ])->assertOk()->json('order');
+        $staffToken = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])
+            ->assertOk()->json('token');
+
+        $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
+        $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
+        $this->assertDatabaseHas('inventory_balances', ['quantity_base' => 98800]);
+        $this->assertDatabaseHas('inventory_movements', ['kind' => 'consumption', 'quantity_base' => -1200]);
+        $this->assertDatabaseCount('inventory_movements', 2);
+    }
+
+    public function test_staff_cannot_open_a_table_from_another_restaurant(): void
+    {
+        $another = DiningTable::query()->where('restaurant_id', '!=', $this->table->restaurant_id)->firstOrFail();
+        $token = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])
+            ->assertOk()->json('token');
+        $this->withToken($token)->postJson('/api/staff/tables/'.$another->id.'/open', ['guests' => 2])->assertNotFound();
+        $this->assertDatabaseCount('table_sessions', 0);
+    }
+
+    public function test_reconnect_requires_current_branch_price_and_menu_stays_tenant_scoped(): void
+    {
+        $token = $this->joinTable();
+        $price = (int) $this->product->price_minor;
+        ProductBranchPrice::query()->create([
+            'branch_id' => $this->table->branch_id,
+            'product_id' => $this->product->id,
+            'price_minor' => $price + 1000,
+        ]);
+
+        $this->getJson('/api/menu/'.$this->table->public_id)->assertOk()
+            ->assertJsonPath('restaurant.name', 'Urban Spice')
+            ->assertJsonFragment(['id' => $this->product->id, 'price_minor' => $price + 1000])
+            ->assertJsonMissing(['name' => 'Chicken Chow Mein']);
+        $this->withToken($token)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $this->product->id, 'qty' => 1, 'expected_unit_price_minor' => $price]],
+        ])->assertUnprocessable();
+        $other = Product::query()->where('restaurant_id', '!=', $this->table->restaurant_id)->firstOrFail();
+        $this->withToken($token)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $other->id, 'qty' => 1]],
+        ])->assertUnprocessable();
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('idempotency_records', 0);
+    }
+
+    public function test_pin_attempts_persist_across_requests_and_lock_the_session(): void
+    {
+        $opened = $this->openTable();
+        $wrong = $opened['pin'] === '1000' ? '1001' : '1000';
+        $path = '/api/menu/'.$this->table->public_id.'/join';
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $this->postJson($path, ['pin' => $wrong])->assertUnprocessable();
+        }
+        $this->assertNotNull(TableSession::query()->findOrFail($opened['session_id'])->pin_locked_until);
+        $this->postJson($path, ['pin' => $opened['pin']])->assertTooManyRequests();
+    }
+
+    public function test_existing_devices_cannot_order_after_session_expiry(): void
+    {
+        $token = $this->joinTable();
+        $this->travel(48)->hours();
+        $this->withToken($token)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $this->product->id, 'qty' => 1]],
+        ])->assertUnauthorized();
+        $this->assertDatabaseCount('orders', 0);
+    }
+
+    /** @return array{session_id: int, pin: string} */
+    private function openTable(): array
+    {
+        $token = $this->postJson('/api/login', [
+            'email' => 'owner1@demo.test',
+            'password' => 'local-validation-only',
+        ])->assertOk()->json('token');
+
+        return $this->withToken($token)->postJson('/api/staff/tables/'.$this->table->id.'/open', ['guests' => 4])
+            ->assertOk()->json();
+    }
+
+    private function joinTable(): string
+    {
+        $pin = $this->openTable()['pin'];
+
+        return $this->postJson('/api/menu/'.$this->table->public_id.'/join', ['pin' => $pin])
+            ->assertOk()->json('token');
+    }
+}

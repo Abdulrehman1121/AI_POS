@@ -1,0 +1,42 @@
+export class ApiError extends Error {
+  readonly status: number
+  readonly retryAfterMs: number
+
+  constructor(status: number, message: string, retryAfterMs = 0) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
+export async function api<T>(path: string, token = '', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch('/api' + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+    cache: 'no-store',
+  })
+  if (!response.ok) {
+    const error = await response.json().catch(() => null) as { message?: unknown } | null
+    const retryAfter = Number(response.headers.get('Retry-After'))
+    throw new ApiError(
+      response.status,
+      typeof error?.message === 'string' ? error.message : `Request failed (${response.status})`,
+      Number.isFinite(retryAfter) ? retryAfter * 1000 : 0,
+    )
+  }
+  return response.status === 204 ? undefined as T : await response.json() as T
+}
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : 'An unexpected error occurred.'
+}
+
+export const money = (amount: number, currency = 'PKR') =>
+  new Intl.NumberFormat('en-PK', { style: 'currency', currency }).format(amount / 100)

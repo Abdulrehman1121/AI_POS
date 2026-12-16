@@ -1,30 +1,50 @@
-# Requirement coverage — 0.9.1-dev
-Status: development increment, not a production candidate. Existing source is retained; presence of code does not prove functionality. All database-backed functionality is unverified.
+# Requirements matrix
 
-| Master section | Status | Evidence / outstanding work |
+Scope follows [the supplied master specification](docs/MASTER_REQUIREMENTS.txt). Status describes this source release, including existing code. See [Production Readiness](PRODUCTION_READINESS.md) for executed checks and [TASKS.md](TASKS.md) for the continuation queue.
+
+| Section | Status | Implementation and evidence |
 |---|---|---|
-| 1–2 | Partial | Laravel and React manifests/lockfiles; no mandatory paid service added; full runtime/dependency audit outstanding |
-| 3 | Partial | Local API, Vite proxy, polling; no PWA cache, durable offline queue, trusted LAN setup or cloud sync |
-| 4 | Partial | migrations, TenantManager, routes/api.php explicit branch filters; adversarial tests outstanding |
-| 5–6 | Not implemented | Existing schema only for platform administration; onboarding missing |
-| 7–8 | Partial | App.tsx, TableSessionService, API menu/join; missing QR rendering, customizations, full localization, session close UI |
-| 9 | Partial | Single-dish budget suggestion in App.tsx; no multilingual parser, allergy checks, multi-dish optimization or Groq |
-| 10–13 | Partial | OrderService, BillingService, App.tsx POS/kitchen/tables/service; no complete settlement UI, station-specific view, floor editor, WebSockets |
-| 14 | Not implemented | Waiting/reservation schema only |
-| 15 | Partial | BillingService and payment routes; no register UI or validated reconciliation |
-| 16–17 | Partial | Catalog migrations, PricingService, InventoryService; admin UI and recipe tests missing |
-| 18–21 | Not implemented end-to-end | Existing schema and PromotionService; no full purchasing, finance, CRM, loyalty, campaign workflows |
-| 22 | Not implemented | Feedback schema only |
-| 23 | Partial | PermissionCatalog, Sanctum login, route permissions; no full staff UI, PIN/TOTP recovery or lockout validation |
-| 24–26 | Not implemented | Remote ordering, analytics and business AI missing |
-| 27–29 | Partial | Existing print and notification models/services; no print agent, fiscal integration or notification center |
-| 30 | Partial | Color palette, responsive UI, local font imports; no complete dark/RTL/accessibility verification |
-| 31 | Partial | Existing migration files, database not migrated here; ERD and integrity audit missing |
-| 32 | Partial | RestaurantDemoSeeder: 3 restaurants, 3 branches, 18 tables, 12 products, 3 owners; full target dataset not met |
-| 33–34 | Partial | Validation, auth, permission gates, explicit tenant/branch filters, session-bound order idempotency; not security audited |
-| 35–36 | Not implemented end-to-end | Existing SettingStore and backup schema; no recovery tools/settings UI |
-| 37–39 | Partial | Initial UI routes via App.tsx, source and startup instructions; Docker, Nginx and deployment installers missing |
-| 40–42 | Blocked / partial | Money smoke tests and PHP lint passed; PHPUnit, migrations, Vite build blocked; end-to-end acceptance not executed |
-| 43–44 | Partial | Source ZIP, task/status files, validation logs; remaining deliverables outstanding |
-
-v0.9.3-dev: sections 2, 35, 38 and 39 now have partial deployment artifacts: compose.yaml, infrastructure/docker/, infrastructure/nginx/, scripts/backup/database.sh and docs/DEPLOYMENT.md. Runtime verification outstanding; no section promoted to complete.
+| 1. Non-negotiables | Partial | Same-origin assets, application authentication, optional external connectivity. Full localization and editable settings remain open. |
+| 2. Stack | Partial | Laravel/Sanctum, React/TypeScript/Vite, Dexie, MariaDB, Nginx and Compose. Reverb and all required background integrations remain open. |
+| 3. Offline architecture | Partial | `apps/frontend/scripts/service-worker.js`, `src/offline/`, guest routes, LAN guide, edge browser test. Cloud sync and physical WAN/LAN checks remain open. |
+| 4. Tenancy | Partial | Existing hierarchy, explicit staff/guest route scoping, cross-restaurant table and menu tests. Need branch-role permission coverage across all workflows. |
+| 5. Platform super admin | Schema only | Subscription, support, license and administrative models. No working console. |
+| 6. Onboarding | Open | Seeder exists for demos. A production provisioning wizard and progress state remain open. |
+| 7. Digital menu | Partial | `GuestWorkspace.tsx`, branch-specific prices and availability, notes, category search and bundled image. Full modifier UI and translations remain open. |
+| 8. QR/table sessions | Partial | Permanent QR export, guest PIN, durable failed-attempt lock, expiry, close and clean. PIN rotation, approval UI, session transfer and QR administration remain open. |
+| 9. Dining assistant | Partial | Local budget/portion recommendation in `offline/meal.ts`. No Groq provider, multilingual parsing, or allergy-aware recommendations. |
+| 10. Cashier POS | Partial | Counter order, branch orders, kitchen state, invoice and payment panels. Held orders, discounts, refunds UI, and advanced touch workflows remain open. |
+| 11. Floor and tables | Partial | Available, occupied and cleaning states, table order and bill status, table list. Interactive floor editor and transfer/merge remain open. |
+| 12. Kitchen display | Partial | Tickets persisted by `OrderService`, preparation, ready and served buttons and local polling. Station views, print routing and timing analytics remain open. |
+| 13. Waiter/service | Partial | Guest service and bill requests, completion and serve actions. Assigned waiter views, acknowledgments and escalation remain open. |
+| 14. Waiting and reservations | Partial | Add, list, seat or remove waiting parties using branch and capacity checks. Reservation workflow remains open. |
+| 15. Payments/registers | Partial | Open/close register, exact cash, equal splits, Raast/card/bank/wallet references and manual verification, printable receipt. Refunds UI, cash adjustments and fiscal reconciliation remain open. |
+| 16. Menu management | Schema and reads | Branch catalog and pricing. Full menu editor, availability scheduling UI and bulk import remain open. |
+| 17. Inventory/recipes | Partial | Recipe stock deduction and idempotency tested with a seeded ingredient. Branch stock balance view works. Receiving, adjustments, expiry and historical costing remain open. |
+| 18. Purchasing | Schema only | Supplier, purchase and receipt models. Procurement workflows remain open. |
+| 19. Finance | Partial | Existing payment ledger and expense schema. A branch daily sales ledger view is available. Expense management and financial statements remain open. |
+| 20. CRM/loyalty | Schema only | Customer, consent and loyalty models. CRM workflows remain open. |
+| 21. Marketing | Partial domain service | Existing promotion rules. Staff campaign and promotion tools remain open. |
+| 22. Feedback/reviews | Partial | Anonymous guest feedback, recent staff view. Follow-up and Google Reviews surfaces remain open. |
+| 23. Staff/permissions | Partial | Sanctum and catalog permissions enforced on staff endpoints. Staff admin, stronger identity and recovery remain open. |
+| 24. Remote ordering/delivery | Schema and partial service | Some channel fields. Remote ordering and fulfillment UI remain open. |
+| 25. Reports | Partial | Branch daily sales ledger totals and date filter. Historical costs, profits and exports remain open. |
+| 26. Business assistant | Open | No report-backed assistant. |
+| 27. Hardware | Partial | Browser receipt and QR export. ESC/POS, spooler integration, drawer and physical validation remain open. |
+| 28. Pakistan settings | Partial | PKR, Asia/Karachi, Raast and manual digital workflows. Urdu, Roman Urdu, fiscal integrations and statutory validation remain open. |
+| 29. Notifications | Partial domain service | Existing activity notifications. Staff notification center, delivery and preferences remain open. |
+| 30. Design | Partial | Responsive staff and guest views, local fonts, controls, connection and empty states. Dark mode, RTL, advanced keyboard and accessibility coverage remain open. |
+| 31. Data architecture | Partial | Existing migrations, edge ER diagram, SQLite and MariaDB migration verification. Full schema review remains open. |
+| 32. Demo data | Partial | Three restaurants, eighteen tables, twelve dishes, three accounts, registers, and a recipe/stock fixture. Specified breadth of sample activity remains open. |
+| 33. Security | Partial | Scoped roles, token expiry, PIN lockout, local assets and dependency fixes. Full threat model, retention and penetration review remain open. |
+| 34. Reliability | Partial | Durable guest retry, idempotent order and payment paths, price and session revalidation, ledger/stock transactions. Concurrent failure testing remains open. |
+| 35. Backup/recovery | Partial | Checked database dump and disposable recovery. Automated schedule and full site disaster exercise remain open. |
+| 36. Settings | Partial domain service | Existing SettingStore. Settings administration remains open. |
+| 37. Required screens | Partial | Staff auth, orders, POS, tables, kitchen, service, registers, waiting list, sales, stock, feedback and guest menu. Additional required screens remain open. |
+| 38. Deliverables | Partial | Monorepo, lockfiles, migrations, seeders, container definitions, scripts, architecture, API and operator guidance. Full deliverable set remains open. |
+| 39. Installation | Partial | Linux/macOS/WSL Compose demo and operator LAN guide. Windows-native setup, onboarding and supported production rollout remain open. |
+| 40. Testing | Partial | Unit, API/database and browser coverage for the edge path. Physical WAN, multiple terminals under load and full role matrix remain open. |
+| 41. Acceptance | Partial | Edge browser scenario exercises an operational subset against MariaDB. Full acceptance needs physical LAN, profit reports, cloud sync and the other unimplemented steps. |
+| 42. Readiness | In development | See the readiness report for checks and release blockers. |
+| 43. Execution | Ongoing | Source continues the supplied Git checkout. See persistent task list. |
+| 44. Final delivery | Partial | Working development release with reproducible setup and source. Full commercial completion is outstanding. |

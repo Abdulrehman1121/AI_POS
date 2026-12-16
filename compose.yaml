@@ -18,7 +18,7 @@ services:
       context: .
       dockerfile: infrastructure/docker/backend.Dockerfile
     environment: &app_env
-      APP_NAME: Restaurant OS
+      APP_NAME: Trifold Restaurant OS
       APP_ENV: production
       APP_DEBUG: 'false'
       APP_KEY: ${APP_KEY:?required}

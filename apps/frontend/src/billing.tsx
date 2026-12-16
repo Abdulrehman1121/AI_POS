@@ -1,0 +1,171 @@
+import { useEffect, useState } from 'react'
+import { api, ApiError, errorMessage, money } from './api'
+
+type Payment = {
+  id: number
+  method: string
+  status: string
+  amount_minor: number
+  change_minor: number
+  reference: string | null
+}
+
+export type Invoice = {
+  id: number
+  number: string
+  status: string
+  party_label: string
+  total_minor: number
+  paid_minor: number
+  finalized_at: string | null
+  lines?: { id: number; qty: number; description: string; line_total_minor: number }[]
+  payments?: Payment[]
+}
+
+export type RegisterData = {
+  registers: { id: number; name: string }[]
+  sessions: {
+    id: number; cash_register_id: number; status: string; opening_minor: number;
+    expected_minor: number | null; actual_minor: number | null; variance_minor: number | null
+  }[]
+}
+
+function minor(raw: FormDataEntryValue | null) {
+  const value = String(raw ?? '').trim()
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(value)) throw new Error('Enter a valid amount with up to two decimal places.')
+  const [whole, fraction = ''] = value.split('.')
+  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+}
+
+export function RegistersPanel({ data, token, currency, disabled, run }: {
+  data: RegisterData; token: string; currency: string; disabled: boolean
+  run: (action: () => Promise<void>, message?: string) => Promise<void>
+}) {
+  return <div className="staff-cards">{data.registers.map((register) => {
+    const sessions = data.sessions.filter((session) => session.cash_register_id === register.id)
+    const current = sessions.find((session) => session.status === 'open')
+    const latest = sessions.find((session) => session.status === 'closed')
+    return <article key={register.id}><h2>{register.name}</h2>
+      {current && <p>Opening float {money(current.opening_minor, currency)}</p>}
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        const value = new FormData(event.currentTarget).get('amount')
+        void run(async () => {
+          if (current) await api(`/staff/register-sessions/${current.id}/close`, token, { actual_minor: minor(value) })
+          else await api(`/staff/registers/${register.id}/open`, token, { opening_minor: minor(value) })
+        }, current ? 'Register closed and reconciled.' : 'Register opened.')
+      }}>
+        <label>{current ? 'Cash counted' : 'Opening float'} ({currency})
+          <input name="amount" inputMode="decimal" type="number" min="0" step="0.01" required />
+        </label>
+        <button className="primary" disabled={disabled}>{current ? 'Close register' : 'Open register'}</button>
+      </form>
+      {latest && <p>Last close · Expected {money(latest.expected_minor ?? 0, currency)} · Counted {money(latest.actual_minor ?? 0, currency)} · Variance {money(latest.variance_minor ?? 0, currency)}</p>}
+    </article>
+  })}
+    {!data.registers.length && <p>No active cash registers are configured for this branch.</p>}
+  </div>
+}
+
+export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClose, onUpdate }: {
+  id: number; token: string; currency: string; restaurant: string; canVerify: boolean
+  onClose: () => void; onUpdate: () => Promise<void>
+}) {
+  const [invoice, setInvoice] = useState<Invoice>()
+  const [method, setMethod] = useState('cash')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [attempt, setAttempt] = useState<{
+    method: string; amount_minor: number; tendered_minor?: number; reference?: string; idempotency_key: string
+  }>()
+
+  useEffect(() => {
+    const request = new AbortController()
+    void api<Invoice>(`/staff/invoices/${id}`, token, undefined, request.signal)
+      .then(setInvoice).catch((error: unknown) => { if (!request.signal.aborted) setStatus(errorMessage(error)) })
+    return () => request.abort()
+  }, [id, token])
+
+  async function update(action: () => Promise<void>) {
+    setBusy(true)
+    setStatus('')
+    try {
+      await action()
+      setInvoice(await api<Invoice>(`/staff/invoices/${id}`, token))
+      await onUpdate()
+    } catch (error) { setStatus(errorMessage(error)) }
+    finally { setBusy(false) }
+  }
+
+  const payments = invoice?.payments ?? []
+  const pendingMinor = payments.filter((payment) => payment.status === 'pending_verification')
+    .reduce((sum, payment) => sum + payment.amount_minor, 0)
+  const due = (invoice?.total_minor ?? 0) - (invoice?.paid_minor ?? 0)
+
+  function close() {
+    if (attempt || busy) return
+    onClose()
+  }
+
+  return <dialog className="staff-dialog invoice-dialog" aria-label="Invoice"
+    ref={(element) => { if (element && !element.open) element.showModal() }}
+    onCancel={(event) => { event.preventDefault(); close() }}>
+    <div className="staff-card-head"><h2>{invoice?.number ?? 'Invoice'}</h2><button disabled={busy || !!attempt} onClick={close}>Close</button></div>
+    {status && <p role="status" className="notice">{status}</p>}
+    {invoice && <>
+      <section className="print-invoice">
+        <h3>{restaurant} · {invoice.party_label}</h3>
+        {invoice.finalized_at && <p className="print-only">{invoice.number} · {new Date(invoice.finalized_at).toLocaleString()}</p>}
+        {invoice.lines?.map((line) => <div className="line" key={line.id}><span>{line.qty} × {line.description}</span>{money(line.line_total_minor, currency)}</div>)}
+        <div className="line"><span>Invoice total</span><strong>{money(invoice.total_minor, currency)}</strong></div>
+        <div className="line"><span>Balance due</span><strong>{money(due, currency)}</strong></div>
+        {payments.map((payment) => <div className="line" key={payment.id}>
+          <span>{payment.method.toUpperCase()} · {money(payment.amount_minor, currency)}
+            <small>{payment.status.replaceAll('_', ' ')}{payment.change_minor > 0 ? ` · Change ${money(payment.change_minor, currency)}` : ''}</small>
+          </span>
+          {canVerify && payment.status === 'pending_verification' && <button disabled={busy || !!attempt} onClick={() => {
+            if (window.confirm(`Verify ${money(payment.amount_minor, currency)} against the payment provider reference ${payment.reference ?? ''}?`)) {
+              void update(async () => {
+                await api(`/staff/payments/${payment.id}/verify`, token, {}, AbortSignal.timeout(8000))
+                setStatus('Payment verified.')
+              })
+            }
+          }}>Verify payment</button>}
+        </div>)}
+      </section>
+      {!invoice.finalized_at && invoice.status !== 'void' && due > pendingMinor && <form className="payment-form" onSubmit={(event) => {
+        event.preventDefault()
+        const values = new FormData(event.currentTarget)
+        void update(async () => {
+          const payload = attempt ?? {
+            method,
+            amount_minor: minor(values.get('amount')),
+            ...(method === 'cash' ? { tendered_minor: minor(values.get('tendered')) } :
+              { reference: String(values.get('reference')).trim() }),
+            idempotency_key: crypto.randomUUID(),
+          }
+          setAttempt(payload)
+          try {
+            const payment = await api<Payment>(`/staff/invoices/${id}/pay`, token, payload, AbortSignal.timeout(8000))
+            setAttempt(undefined)
+            setStatus(payment.status === 'verified' ? 'Payment recorded.' : 'Payment recorded. Manual verification required.')
+          } catch (error) {
+            if (error instanceof ApiError && [401, 403, 404, 422].includes(error.status)) setAttempt(undefined)
+            throw error
+          }
+        })
+      }}>
+        <label>Payment method<select value={method} disabled={!!attempt} onChange={(event) => setMethod(event.target.value)}>
+          <option value="cash">Cash</option><option value="card">Card</option><option value="raast">Raast</option>
+          <option value="bank">Bank transfer</option><option value="wallet">Wallet</option>
+        </select></label>
+        <label>Amount ({currency})<input name="amount" type="number" key={due - pendingMinor} min="0.01" max={(due - pendingMinor) / 100}
+          step="0.01" defaultValue={((due - pendingMinor) / 100).toFixed(2)} required readOnly={!!attempt} /></label>
+        {method === 'cash' ? <label>Cash received ({currency})<input name="tendered" type="number" min="0.01" step="0.01" required readOnly={!!attempt} /></label> :
+          <label>Provider reference<input name="reference" maxLength={64} required readOnly={!!attempt} /></label>}
+        <button className="primary" disabled={busy}>{attempt ? 'Retry same payment' : 'Record payment'}</button>
+      </form>}
+      {invoice.finalized_at && <button className="primary" onClick={() => window.print()}>Print receipt</button>}
+    </>}
+  </dialog>
+}

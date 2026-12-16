@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\Branch;
 use App\Models\DiningTable;
 use App\Models\Invoice;
 use App\Models\JoinRequest;
 use App\Models\Order;
+use App\Models\Restaurant;
 use App\Models\SessionDevice;
 use App\Models\TableSession;
 use App\Support\DomainException;
@@ -40,8 +42,8 @@ final class TableSessionService
             if (! $staff && ! $this->settings->get('allow_guest_session', (int) $locked->restaurant_id, (int) $locked->branch_id)) {
                 throw new DomainException('Ask a member of staff to open this table.', 403);
             }
-            if ($locked->occupancy === 'out_of_service') {
-                throw new DomainException('This table is out of service.');
+            if (! in_array($locked->occupancy, ['available', 'reserved'], true)) {
+                throw new DomainException('This table is not ready to seat.');
             }
 
             $pin = (string) random_int(1000, 9999);
@@ -71,13 +73,21 @@ final class TableSessionService
     /** @return array{session: TableSession, token: string} */
     public function join(DiningTable $table, string $pin): array
     {
-        return DB::transaction(function () use ($table, $pin) {
+        $result = DB::transaction(function () use ($table, $pin) {
             $session = $this->lockOpen($table);
-            $this->assertPin($session, $pin);
-            $token = $this->issueDevice($session, 'Guest');
+            try {
+                $this->assertPin($session, $pin);
+            } catch (DomainException $exception) {
+                return $exception;
+            }
 
-            return ['session' => $session, 'token' => $token];
+            return ['session' => $session, 'token' => $this->issueDevice($session, 'Guest')];
         });
+        if ($result instanceof DomainException) {
+            throw $result;
+        }
+
+        return $result;
     }
 
     /** @return array{request_id: int, poll_secret: string} */
@@ -161,11 +171,21 @@ final class TableSessionService
         if ($session->expires_at && $session->expires_at->isPast()) {
             throw new DomainException('This table session has expired.', 401);
         }
+        $table = DiningTable::withoutGlobalScopes()->findOrFail($session->dining_table_id);
+        if ($table->qr_revoked || ! $this->isTableActive($table)) {
+            throw new DomainException('Table ordering is unavailable.', 403);
+        }
         $device->last_seen_at = now();
         $device->save();
-        $table = DiningTable::withoutGlobalScopes()->findOrFail($session->dining_table_id);
 
         return ['device' => $device, 'session' => $session, 'table' => $table];
+    }
+
+    public function isTableActive(DiningTable $table): bool
+    {
+        return Branch::query()->whereKey($table->branch_id)->where('restaurant_id', $table->restaurant_id)
+            ->where('is_active', true)->exists()
+            && Restaurant::query()->whereKey($table->restaurant_id)->where('status', 'active')->exists();
     }
 
     public function close(TableSession $session, ?int $userId, bool $force = false): void
@@ -204,13 +224,17 @@ final class TableSessionService
 
     public function markAvailable(DiningTable $table): void
     {
-        if (TableSession::withoutGlobalScopes()->where('dining_table_id', $table->id)->where('status', 'open')->exists()) {
-            throw new DomainException('Close the active session before freeing this table.');
-        }
-        $table->occupancy = 'available';
-        $table->order_state = 'none';
-        $table->payment_state = 'none';
-        $table->save();
+        DB::transaction(function () use ($table): void {
+            $locked = DiningTable::withoutGlobalScopes()->whereKey($table->id)->lockForUpdate()->firstOrFail();
+            if ($locked->occupancy !== 'cleaning'
+                || TableSession::withoutGlobalScopes()->where('dining_table_id', $locked->id)->where('status', 'open')->exists()) {
+                throw new DomainException('Only a table being cleaned without an open session can be made available.');
+            }
+            $locked->occupancy = 'available';
+            $locked->order_state = 'none';
+            $locked->payment_state = 'none';
+            $locked->save();
+        });
     }
 
     private function lockOpen(DiningTable $table): TableSession

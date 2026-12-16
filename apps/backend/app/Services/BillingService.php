@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\Branch;
 use App\Models\CashMovement;
 use App\Models\CashRegister;
 use App\Models\CashSession;
@@ -18,6 +19,7 @@ use App\Models\Refund;
 use App\Models\User;
 use App\Support\DomainException;
 use App\Support\Money;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -59,7 +61,7 @@ final class BillingService
         return DB::transaction(function () use ($order, $mode, $parts, $actor) {
             $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             $existing = Invoice::withoutGlobalScopes()->where('order_id', $locked->id)->where('status', '!=', 'void')->get();
-            if ($existing->contains(fn (Invoice $invoice) => (int) $invoice->paid_minor > 0 || $invoice->finalized_at)) {
+            if ($existing->contains(fn (Invoice $invoice) => $invoice->finalized_at || $invoice->payments()->exists())) {
                 throw new DomainException('This bill already has payments and cannot be split.');
             }
             foreach ($existing as $invoice) {
@@ -68,34 +70,34 @@ final class BillingService
                 $invoice->save();
             }
 
+            if (in_array($locked->status, ['cancelled', 'held'], true) || (int) $locked->total_minor < count($parts)) {
+                throw new DomainException('This order cannot be split.');
+            }
+
             $items = OrderItem::withoutGlobalScopes()->where('order_id', $locked->id)->where('status', '!=', 'cancelled')->get();
             $groups = $this->groups($locked, $mode, $parts, $items);
             $weights = [];
             foreach ($groups as $index => $group) {
                 $weights[$index] = max(1, (int) $group['weight']);
             }
+            $subtotals = $this->allocate((int) $locked->subtotal_minor, $weights);
             $discount = $this->allocate((int) $locked->discount_minor, $weights);
             $service = $this->allocate((int) $locked->service_minor, $weights);
             $tax = $this->allocate((int) $locked->tax_minor, $weights);
             $delivery = $this->allocate((int) $locked->delivery_fee_minor, $weights);
             $totals = $this->allocate((int) $locked->total_minor, $weights);
             $invoices = [];
-            $last = array_key_last($groups);
-            $used = 0;
             foreach ($groups as $index => $group) {
-                $total = $index === $last ? (int) $locked->total_minor - $used : $totals[$index];
-                $used += $total;
-                $subtotal = $total - $tax[$index] - $service[$index] - $delivery[$index] + $discount[$index];
                 $invoices[] = $this->makeInvoice(
                     $locked,
                     (string) $group['label'],
-                    max(0, $subtotal),
+                    $subtotals[$index],
                     $discount[$index],
                     $service[$index],
                     $tax[$index],
                     $delivery[$index],
-                    $total,
-                    $group['items'],
+                    $totals[$index],
+                    $mode === 'by_item' ? $group['items'] : [],
                     $actor,
                 );
             }
@@ -112,10 +114,7 @@ final class BillingService
     public function pay(Invoice $invoice, array $input, User $actor): Payment
     {
         return DB::transaction(function () use ($invoice, $input, $actor) {
-            $locked = Invoice::withoutGlobalScopes()->whereKey($invoice->id)->lockForUpdate()->firstOrFail();
-            if ($locked->status === 'void' || $locked->finalized_at) {
-                throw new DomainException('This invoice is closed.');
-            }
+            $locked = $this->lockInvoiceForSettlement((int) $invoice->id);
             $key = isset($input['idempotency_key']) ? (string) $input['idempotency_key'] : null;
             if ($key) {
                 $existing = Payment::withoutGlobalScopes()
@@ -123,8 +122,20 @@ final class BillingService
                     ->where('idempotency_key', $key)
                     ->first();
                 if ($existing) {
+                    if ((int) $existing->invoice_id !== (int) $locked->id
+                        || (int) $existing->recorded_by !== (int) $actor->id
+                        || $existing->method !== $input['method']
+                        || (int) $existing->amount_minor !== (int) $input['amount_minor']
+                        || (int) $existing->tendered_minor !== (int) ($input['tendered_minor'] ?? 0)
+                        || $existing->reference !== ($input['reference'] ?? null)) {
+                        throw new DomainException('This idempotency key was already used for a different payment.', 409);
+                    }
+
                     return $existing;
                 }
+            }
+            if ($locked->status === 'void' || $locked->finalized_at) {
+                throw new DomainException('This invoice is closed.');
             }
 
             $method = (string) ($input['method'] ?? '');
@@ -132,7 +143,8 @@ final class BillingService
                 throw new DomainException('Unknown payment method.');
             }
             $amount = (int) ($input['amount_minor'] ?? 0);
-            $due = (int) $locked->total_minor - (int) $locked->paid_minor;
+            $pending = (int) $locked->payments()->where('status', 'pending_verification')->sum('amount_minor');
+            $due = (int) $locked->total_minor - (int) $locked->paid_minor - $pending;
             if ($amount < 1 || $amount > $due) {
                 throw new DomainException('Payment amount must be between 1 and the balance due.');
             }
@@ -204,14 +216,14 @@ final class BillingService
     public function verify(Payment $payment, User $actor): Payment
     {
         return DB::transaction(function () use ($payment, $actor) {
+            $invoice = $this->lockInvoiceForSettlement((int) $payment->invoice_id);
             $locked = Payment::withoutGlobalScopes()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
             if ($locked->status === 'verified') {
                 return $locked;
             }
-            if ($locked->status !== 'pending_verification') {
+            if ($locked->status !== 'pending_verification' || $invoice->status === 'void' || $invoice->finalized_at) {
                 throw new DomainException('This payment cannot be verified.');
             }
-            $invoice = Invoice::withoutGlobalScopes()->whereKey($locked->invoice_id)->lockForUpdate()->firstOrFail();
             if ($locked->gift_card_id) {
                 $gift = GiftCard::withoutGlobalScopes()->whereKey($locked->gift_card_id)->lockForUpdate()->firstOrFail();
                 if ((int) $gift->balance_minor < (int) $locked->amount_minor) {
@@ -292,24 +304,31 @@ final class BillingService
 
     public function openRegister(int $restaurantId, int $branchId, int $registerId, User $user, int $opening): CashSession
     {
-        $register = CashRegister::withoutGlobalScopes()->whereKey($registerId)->where('branch_id', $branchId)->first();
-        if (! $register) {
-            throw new DomainException('Cash register was not found.', 404);
-        }
-        $open = CashSession::withoutGlobalScopes()->where('cash_register_id', $register->id)->where('status', 'open')->exists();
-        if ($open) {
-            throw new DomainException('This register already has an open shift.', 409);
-        }
+        return DB::transaction(function () use ($restaurantId, $branchId, $registerId, $user, $opening) {
+            User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if (CashSession::withoutGlobalScopes()->where('branch_id', $branchId)->where('user_id', $user->id)->where('status', 'open')->exists()) {
+                throw new DomainException('Close your active cash register before opening another.', 409);
+            }
+            $register = CashRegister::withoutGlobalScopes()->whereKey($registerId)->where('restaurant_id', $restaurantId)
+                ->where('branch_id', $branchId)->where('is_active', true)->lockForUpdate()->first();
+            if (! $register) {
+                throw new DomainException('Cash register was not found.', 404);
+            }
+            $open = CashSession::withoutGlobalScopes()->where('cash_register_id', $register->id)->where('status', 'open')->exists();
+            if ($open) {
+                throw new DomainException('This register already has an open shift.', 409);
+            }
 
-        return CashSession::withoutGlobalScopes()->create([
-            'restaurant_id' => $restaurantId,
-            'branch_id' => $branchId,
-            'cash_register_id' => $register->id,
-            'user_id' => $user->id,
-            'status' => 'open',
-            'opening_minor' => $opening,
-            'opened_at' => now(),
-        ]);
+            return CashSession::withoutGlobalScopes()->create([
+                'restaurant_id' => $restaurantId,
+                'branch_id' => $branchId,
+                'cash_register_id' => $register->id,
+                'user_id' => $user->id,
+                'status' => 'open',
+                'opening_minor' => $opening,
+                'opened_at' => now(),
+            ]);
+        });
     }
 
     public function closeRegister(CashSession $session, int $actual, ?string $notes = null): CashSession
@@ -338,7 +357,7 @@ final class BillingService
     {
         $this->sequences->ensure((int) $order->branch_id, 'invoice');
         $prefix = (string) ($this->settings->get('invoice_prefix', (int) $order->restaurant_id, (int) $order->branch_id) ?: 'INV');
-        $branchCode = \App\Models\Branch::withoutGlobalScopes()->whereKey($order->branch_id)->value('code') ?? 'BR';
+        $branchCode = Branch::withoutGlobalScopes()->whereKey($order->branch_id)->value('code') ?? 'BR';
         $number = $prefix.'-'.$branchCode.'-'.str_pad((string) $this->sequences->next((int) $order->branch_id, 'invoice'), 5, '0', STR_PAD_LEFT);
         $invoice = Invoice::withoutGlobalScopes()->create([
             'restaurant_id' => $order->restaurant_id,
@@ -374,6 +393,16 @@ final class BillingService
         return $invoice->load('lines');
     }
 
+    private function lockInvoiceForSettlement(int $invoiceId): Invoice
+    {
+        $orderId = Invoice::withoutGlobalScopes()->whereKey($invoiceId)->value('order_id');
+        if ($orderId !== null) {
+            Order::withoutGlobalScopes()->whereKey($orderId)->lockForUpdate()->firstOrFail();
+        }
+
+        return Invoice::withoutGlobalScopes()->whereKey($invoiceId)->lockForUpdate()->firstOrFail();
+    }
+
     private function refreshPaid(Invoice $invoice): void
     {
         $paid = (int) Payment::withoutGlobalScopes()->where('invoice_id', $invoice->id)->where('status', 'verified')->sum('amount_minor');
@@ -385,7 +414,8 @@ final class BillingService
             $invoice->status = 'paid';
             $invoice->finalized_at = $invoice->finalized_at ?: now();
             $order = Order::withoutGlobalScopes()->find($invoice->order_id);
-            if ($order && $order->status === 'served') {
+            if ($order && $order->status === 'served'
+                && ! $order->invoices()->whereKeyNot($invoice->id)->whereIn('status', ['open', 'partial'])->exists()) {
                 $order->status = 'completed';
                 $order->save();
             }
@@ -490,10 +520,9 @@ final class BillingService
             ->where('branch_id', $branchId)
             ->where('user_id', $userId)
             ->where('status', 'open')
+            ->orderBy('id')
+            ->lockForUpdate()
             ->first();
-        if (! $session) {
-            $session = CashSession::withoutGlobalScopes()->where('branch_id', $branchId)->where('status', 'open')->first();
-        }
         if (! $session) {
             throw new DomainException('Open a cash register before recording cash.');
         }
@@ -519,9 +548,9 @@ final class BillingService
     }
 
     /**
-     * @param  \Illuminate\Support\Collection<int, OrderItem>  $items
+     * @param  Collection<int, OrderItem>  $items
      * @param  list<array<string, mixed>>  $parts
-     * @return array<int, array{label: string, weight: int, items: \Illuminate\Support\Collection<int, OrderItem>}>
+     * @return array<int, array{label: string, weight: int, items: Collection<int, OrderItem>}>
      */
     private function groups(Order $order, string $mode, array $parts, $items): array
     {
@@ -602,16 +631,16 @@ final class BillingService
     {
         $sum = array_sum($weights);
         $out = [];
-        $used = 0;
-        $keys = array_keys($weights);
-        foreach ($keys as $position => $key) {
-            if ($position === count($keys) - 1) {
-                $out[$key] = $amount - $used;
-            } else {
-                $share = $sum === 0 ? 0 : Money::divRound($amount * $weights[$key], $sum);
-                $out[$key] = $share;
-                $used += $share;
-            }
+        $remainders = [];
+        foreach ($weights as $key => $weight) {
+            $weighted = $amount * $weight;
+            $out[$key] = intdiv($weighted, $sum);
+            $remainders[$key] = $weighted % $sum;
+        }
+        arsort($remainders);
+        $left = $amount - array_sum($out);
+        foreach (array_slice(array_keys($remainders), 0, $left) as $key) {
+            $out[$key]++;
         }
 
         return $out;
