@@ -99,6 +99,51 @@ class GuestOrderingTest extends TestCase
         $this->assertDatabaseHas('order_item_modifiers', ['modifier_id' => $modifier, 'price_delta_minor' => 10000]);
     }
 
+    public function test_catalog_categories_and_variations_control_current_checkout(): void
+    {
+        $guest = $this->joinTable();
+        $staff = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])->assertOk()->json('token');
+        $categoryData = ['name' => 'Test specials', 'service_role' => 'main', 'is_active' => true];
+        $category = $this->withToken($staff)->postJson('/api/staff/menu-categories', $categoryData)->assertOk()->json('id');
+        $dish = $this->postJson('/api/staff/menu-editor', ['name' => 'Test special', 'price_minor' => 5000, 'serves' => 1, 'category_id' => $category])
+            ->assertOk()->json('id');
+        $variationData = ['name' => 'Large', 'price_delta_minor' => 1700, 'is_default' => true, 'is_active' => true];
+        $url = '/api/staff/menu-editor/'.$dish.'/variations';
+        $variation = $this->postJson($url, $variationData)->assertOk()->json('id');
+        $menu = $this->getJson('/api/menu/'.$this->table->public_id)->assertOk()->json('products');
+        $added = collect($menu)->firstWhere('id', $dish);
+        $this->assertSame($category, $added['category_id']);
+        $this->assertSame($variation, $added['default_variation_id']);
+        $this->assertSame(6700, $added['price_minor']);
+
+        $optionInput = ['name' => 'Bread', 'price_delta_minor' => 400];
+        $groupInput = ['name' => 'Side dish', 'min_select' => 1, 'max_select' => 1, 'options' => [$optionInput]];
+        $groupRoute = '/api/staff/menu-editor/'.$dish.'/modifier-groups';
+        $group = $this->postJson($groupRoute, $groupInput)->assertOk()->json('id');
+        $staffMenu = $this->getJson('/api/staff/menu-editor')->assertOk()->json();
+        $newOption = collect($staffMenu)->firstWhere('id', $dish)['modifier_groups'][0]['options'][0]['id'];
+        $guestOrder = [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $dish, 'variation_id' => $variation, 'qty' => 1, 'expected_unit_price_minor' => 7100]],
+        ];
+        $this->withToken($guest)->postJson('/api/guest/orders', $guestOrder)->assertUnprocessable();
+        $guestOrder['lines'][0]['modifier_ids'] = [$newOption];
+        $this->postJson('/api/guest/orders', $guestOrder)->assertOk()->assertJsonPath('order.items.0.modifiers.0.name_snapshot', 'Bread');
+        $this->withToken($staff)->postJson($groupRoute.'/'.$group, array_replace($groupInput, [
+            'options' => [array_replace($optionInput, ['id' => $newOption, 'price_delta_minor' => 500])],
+        ]))->assertOk();
+        $this->withToken($guest)->postJson('/api/guest/orders', array_replace($guestOrder, ['idempotency_key' => (string) Str::uuid()]))
+            ->assertUnprocessable()->assertJsonPath('message', 'The price of Test special has changed. Review the updated menu before ordering.');
+        $this->withToken($staff);
+        $this->postJson($url.'/'.$variation, array_replace($variationData, ['is_active' => false, 'is_default' => false]))->assertOk();
+        $this->withToken($guest)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $dish, 'variation_id' => $variation, 'qty' => 1, 'expected_unit_price_minor' => 6700]],
+        ])->assertUnprocessable();
+        $this->withToken($staff)->postJson('/api/staff/menu-categories/'.$category, array_replace($categoryData, ['is_active' => false]))->assertOk();
+        $this->getJson('/api/menu/'.$this->table->public_id)->assertOk()->assertJsonMissing(['id' => $dish]);
+    }
+
     public function test_online_advisor_accepts_only_budgeted_current_menu_choices(): void
     {
         $token = $this->joinTable();

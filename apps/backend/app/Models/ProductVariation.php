@@ -7,4 +7,6 @@ namespace App\Models;
 class ProductVariation extends Model
 {
     public $timestamps = false;
+
+    protected $casts = ['is_active' => 'boolean', 'is_default' => 'boolean'];
 }

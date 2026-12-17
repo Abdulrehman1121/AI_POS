@@ -28,7 +28,7 @@ final class PricingService
         $branchPrices = ProductBranchPrice::query()->where('branch_id', $branchId)->get()->keyBy('product_id');
         $products = Product::query()->where('restaurant_id', $restaurant->id)
             ->where('is_active', true)->where('sold_out', false)
-            ->with(['category', 'translations', 'variations', 'modifierGroups.modifiers'])->orderBy('sort')->orderBy('id')->get();
+            ->with(['category', 'translations', 'variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.modifiers'])->orderBy('sort')->orderBy('id')->get();
 
         return $products->filter(function (Product $product) use ($branchPrices, $moment): bool {
             $category = $product->category;
@@ -133,7 +133,7 @@ final class PricingService
         }
 
         $product = Product::withoutGlobalScopes()
-            ->with(['variations', 'modifierGroups.modifiers', 'category'])
+            ->with(['variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.modifiers', 'category'])
             ->where('restaurant_id', $restaurantId)
             ->whereNull('deleted_at')
             ->whereKey((int) $line['product_id'])

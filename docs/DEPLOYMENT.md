@@ -73,6 +73,10 @@ The guest meal suggestion and the staff business-day summary work locally by def
 
 The online action requires an explicit request. Dining sends numeric menu identifiers, prices and serving counts, plus the chosen headcount and budget. Business sends authorized branch report aggregates, the business date, timezone and currency. Groq unavailability leaves the local options available. Checkout and reporting can run with both settings disabled.
 
+### Restaurant catalog
+
+Edit menu manages categories, dish variations and per-dish modifier groups. Category visibility and variation availability apply restaurant-wide. Branch pricing, availability and kitchen station overrides apply only to the active branch. The edge rejects a queued selection if its variation was disabled or its recorded amount no longer matches the current menu.
+
 ### Dispatch and cash review
 
 In Dispatch, a branch manager can enable staff-managed orders and add delivery zones with fees and minimums. Staff take pickup or delivery orders in POS. A pickup handover requires the customer's code after the kitchen marks the order ready. The dispatch desk is permission-scoped and delivery contact details are encrypted with the backend application key. Retain that key with the protected backup recovery material.

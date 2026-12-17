@@ -207,14 +207,24 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return $pricing->menu(Restaurant::query()->findOrFail($user->restaurant_id), (int) $user->branch_id);
     });
+    require __DIR__.'/staff-menu-catalog.php';
+
     Route::get('/staff/menu-editor', function (Request $request) use ($staff) {
         $user = $staff($request, 'menu.manage');
         $overrides = ProductBranchPrice::query()->where('branch_id', $user->branch_id)->get()->keyBy('product_id');
 
         return Product::query()->where('restaurant_id', $user->restaurant_id)
-            ->orderBy('name')->with('translations')->get()->map(fn (Product $product) => [
+            ->orderBy('name')->with(['translations', 'variations', 'modifierGroups.modifiers'])->get()->map(fn (Product $product) => [
                 'id' => $product->id,
                 'name' => $product->name,
+                'category_id' => $product->category_id,
+                'variations' => $product->variations->values(),
+                'modifier_groups' => $product->modifierGroups->map(fn ($group) => [
+                    'id' => $group->id, 'name' => $group->name,
+                    'min_select' => $group->selection === 'required' ? max(1, (int) $group->min_select) : (int) $group->min_select,
+                    'max_select' => (int) $group->max_select,
+                    'options' => $group->modifiers->sortBy('sort')->map(fn ($option) => $option->only(['id', 'name', 'price_delta_minor']))->values(),
+                ])->values(),
                 'price_minor' => $product->price_minor,
                 'branch_price_minor' => $overrides->get($product->id)?->price_minor,
                 'station_id' => $overrides->get($product->id)?->station_id,
@@ -227,20 +237,23 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         $data = $request->validate([
             'name' => 'required|string|max:120', 'description' => 'nullable|string|max:1000',
             'price_minor' => 'required|integer|min:0|max:99999999', 'serves' => 'required|integer|min:1|max:100',
+            'category_id' => 'sometimes|nullable|integer|min:1',
         ]);
         $slug = Str::slug($data['name']) ?: 'dish-'.Str::lower(Str::random(10));
 
         return DB::transaction(function () use ($user, $data, $slug, $audit) {
             Restaurant::query()->whereKey($user->restaurant_id)->lockForUpdate()->firstOrFail();
             abort_if(Product::withTrashed()->where('restaurant_id', $user->restaurant_id)->where('slug', $slug)->exists(), 409, 'A dish already uses this name.');
-            $category = MenuCategory::query()->firstOrCreate(
-                ['restaurant_id' => $user->restaurant_id, 'slug' => 'mains'],
-                ['name' => 'Main menu', 'service_role' => 'main'],
-            );
-            $dish = Product::query()->create($data + [
+            $category = isset($data['category_id'])
+                ? MenuCategory::query()->where('restaurant_id', $user->restaurant_id)->findOrFail($data['category_id'])
+                : MenuCategory::query()->firstOrCreate(
+                    ['restaurant_id' => $user->restaurant_id, 'slug' => 'mains'],
+                    ['name' => 'Main menu', 'service_role' => 'main'],
+                );
+            $dish = Product::query()->create(array_replace($data, [
                 'restaurant_id' => $user->restaurant_id, 'category_id' => $category->id,
                 'public_id' => Str::uuid(), 'slug' => $slug,
-            ]);
+            ]));
             $audit->log((int) $user->restaurant_id, $user->id, 'menu.dish_created', 'product', (int) $dish->id);
 
             return ['id' => $dish->id];
@@ -251,6 +264,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         $data = $request->validate([
             'branch_price_minor' => 'present|nullable|integer|min:0|max:99999999',
             'branch_available' => 'required|boolean',
+            'category_id' => 'sometimes|nullable|integer|min:1',
             'station_id' => 'sometimes|nullable|integer|min:1',
             'translations' => 'sometimes|array:ur,ur-Latn',
             'translations.*' => 'required|array:name,description',
@@ -262,6 +276,12 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         }
         DB::transaction(function () use ($id, $user, $data) {
             $product = Product::query()->where('restaurant_id', $user->restaurant_id)->lockForUpdate()->findOrFail($id);
+            if (array_key_exists('category_id', $data)) {
+                if ($data['category_id'] !== null) {
+                    MenuCategory::query()->where('restaurant_id', $user->restaurant_id)->findOrFail($data['category_id']);
+                }
+                $product->update(['category_id' => $data['category_id']]);
+            }
             $override = ['price_minor' => $data['branch_price_minor'], 'is_available' => $data['branch_available']];
             if (array_key_exists('station_id', $data)) {
                 $override['station_id'] = $data['station_id'];
