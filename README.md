@@ -45,4 +45,4 @@ Open **http://localhost:5173/** for development. Set the backend's `APP_URL` to 
 
 ### Optional SQLite demo snapshot
 
-The standalone demo database uses synthetic catalog data and ships without active orders, sessions, or payments. For a fresh native demo, copy it to a new SQLite file and set the backend's `DB_DATABASE` to that absolute path. Use `owner1@demo.test` with the **snapshot-only** password `trifold-sqlite-demo-094`. Keep the snapshot out of production deployments.
+The standalone demo database uses synthetic catalog data and ships without active orders, sessions, or payments. For a fresh native demo, copy it to a new SQLite file and set the backend's `DB_DATABASE` to that absolute path. Use `owner1@demo.test` with the **snapshot-only** password `trifold-sqlite-demo-095`. Keep the snapshot out of production deployments.

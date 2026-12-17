@@ -10,7 +10,9 @@ use App\Models\InventoryLocation;
 use App\Models\InventoryMovement;
 use App\Models\OrderItem;
 use App\Models\Recipe;
+use App\Models\Restaurant;
 use App\Models\StockBatch;
+use App\Models\User;
 use App\Support\DomainException;
 use App\Support\Money;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +22,7 @@ final class InventoryService
     public function __construct(
         private readonly SettingStore $settings,
         private readonly NotificationService $notifications,
+        private readonly AuditLogger $audit,
     ) {}
 
     public function consumeOrderItem(OrderItem $item): void
@@ -159,6 +162,67 @@ final class InventoryService
         });
     }
 
+    public function adjustLot(InventoryBalance $balance, User $user, array $input, string $today): InventoryMovement
+    {
+        return DB::transaction(function () use ($balance, $user, $input, $today) {
+            $locked = InventoryBalance::query()->whereKey($balance->id)->lockForUpdate()->firstOrFail();
+            $adding = $input['action'] === 'add';
+            $quantity = (int) $input['quantity'] * ($adding ? 1 : -1);
+            $key = 'stock-adjust:'.$locked->id.':'.strtolower($input['idempotency_key']);
+            $lots = StockBatch::query()->where('restaurant_id', $user->restaurant_id)
+                ->where('location_id', $locked->location_id)->where('ingredient_id', $locked->ingredient_id);
+            $previous = InventoryMovement::query()->where('dedupe_key', $key)->first();
+            if ($previous) {
+                $batch = (clone $lots)->find($previous->batch_id);
+                $matchesLot = $batch && ($adding
+                    ? (int) $batch->unit_cost_minor === (int) $input['unit_cost_minor'] && $batch->expires_on === ($input['expires_on'] ?? null)
+                    : $batch->id === (int) $input['lot_id']);
+                if (! $matchesLot || (int) $previous->quantity_base !== $quantity || $previous->note !== $input['reason']) {
+                    throw new DomainException('This adjustment was already submitted with different details.', 409);
+                }
+
+                return $previous;
+            }
+
+            if ($adding) {
+                if (isset($input['expires_on']) && $input['expires_on'] < $today) {
+                    throw new DomainException('Choose an expiry date of today or later.');
+                }
+                $batch = $lots->create([
+                    'restaurant_id' => $user->restaurant_id,
+                    'location_id' => $locked->location_id,
+                    'ingredient_id' => $locked->ingredient_id,
+                    'quantity_received' => $quantity, 'quantity_remaining' => $quantity,
+                    'unit_cost_minor' => (int) $input['unit_cost_minor'],
+                    'expires_on' => $input['expires_on'] ?? null,
+                    'received_at' => now(), 'source' => 'manual_add',
+                ]);
+            } else {
+                $batch = $lots->lockForUpdate()->findOrFail($input['lot_id']);
+                if ((int) $batch->quantity_remaining < abs($quantity)) {
+                    throw new DomainException('The discard exceeds the selected lot’s remaining quantity.');
+                }
+                $batch->decrement('quantity_remaining', abs($quantity));
+            }
+            $locked->increment('quantity_base', $quantity);
+            $movement = InventoryMovement::query()->create([
+                'restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id,
+                'location_id' => $locked->location_id, 'ingredient_id' => $locked->ingredient_id,
+                'batch_id' => $batch->id, 'quantity_base' => $quantity,
+                'kind' => $adding ? 'manual_add' : 'manual_discard',
+                'reference_type' => 'stock_batch', 'reference_id' => $batch->id,
+                'dedupe_key' => $key, 'note' => $input['reason'], 'user_id' => $user->id,
+                'cost_minor' => abs($quantity) * (int) $batch->unit_cost_minor,
+            ]);
+            $this->audit->log($user->restaurant_id, $user->id, 'inventory.adjusted', InventoryMovement::class, $movement->id, [
+                'lot_id' => $batch->id, 'quantity_base' => $quantity,
+            ]);
+            $this->alertIfLow($user->restaurant_id, $user->branch_id, $locked->ingredient_id, $locked->location_id);
+
+            return $movement;
+        }, 3);
+    }
+
     /** @return array<int, int> */
     private function requirements(OrderItem $item): array
     {
@@ -199,10 +263,13 @@ final class InventoryService
         if ($quantity < 0) {
             $cost = 0;
             $left = abs($quantity);
+            $timezone = Restaurant::query()->whereKey($restaurantId)->value('timezone') ?: 'UTC';
+            $today = now($timezone)->toDateString();
             $batches = StockBatch::withoutGlobalScopes()
                 ->where('location_id', $locationId)
                 ->where('ingredient_id', $ingredientId)
                 ->where('quantity_remaining', '>', 0)
+                ->where(fn ($query) => $query->whereNull('expires_on')->orWhere('expires_on', '>=', $today))
                 ->orderByRaw('CASE WHEN expires_on IS NULL THEN 1 ELSE 0 END')
                 ->orderBy('expires_on')
                 ->orderBy('id')

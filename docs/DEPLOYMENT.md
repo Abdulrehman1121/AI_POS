@@ -77,6 +77,10 @@ The online action requires an explicit request. Dining sends numeric menu identi
 
 Edit menu manages categories, dish variations and per-dish modifier groups. Category visibility and variation availability apply restaurant-wide. Branch pricing, availability and kitchen station overrides apply only to the active branch. The edge rejects a queued selection if its variation was disabled or its recorded amount no longer matches the current menu.
 
+### Stock adjustments
+
+Open a balance in Stock to review its lots and expiry dates, add counted stock with a unit cost, or discard a quantity from a specific lot with a reason. The balance remains a physical on-hand count until expired lots are discarded. Preparation deductions select unexpired lots using the restaurant’s local date. Warehouses should record stock disposal through the same form to keep the location totals current.
+
 ### Dispatch and cash review
 
 In Dispatch, a branch manager can enable staff-managed orders and add delivery zones with fees and minimums. Staff take pickup or delivery orders in POS. A pickup handover requires the customer's code after the kitchen marks the order ready. The dispatch desk is permission-scoped and delivery contact details are encrypted with the backend application key. Retain that key with the protected backup recovery material.

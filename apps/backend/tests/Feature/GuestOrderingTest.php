@@ -7,8 +7,10 @@ namespace Tests\Feature;
 use App\Models\DiningTable;
 use App\Models\Product;
 use App\Models\ProductBranchPrice;
+use App\Models\StockBatch;
 use App\Models\TableSession;
 use App\Models\User;
+use App\Services\InventoryService;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -70,12 +72,18 @@ class GuestOrderingTest extends TestCase
         ])->assertOk()->json('order');
         $staffToken = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])
             ->assertOk()->json('token');
+        $openingLot = StockBatch::query()->where('restaurant_id', $this->table->restaurant_id)->firstOrFail();
+        $expired = app(InventoryService::class)->receive(
+            $this->table->restaurant_id, $this->table->branch_id, $openingLot->location_id, $openingLot->ingredient_id,
+            1000, 200, '2020-01-01', 'test_fixture',
+        );
 
         $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
         $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
-        $this->assertDatabaseHas('inventory_balances', ['quantity_base' => 98800]);
+        $this->assertDatabaseHas('inventory_balances', ['location_id' => $openingLot->location_id, 'quantity_base' => 99800]);
+        $this->assertDatabaseHas('stock_batches', ['id' => $expired->id, 'quantity_remaining' => 1000]);
         $this->assertDatabaseHas('inventory_movements', ['kind' => 'consumption', 'quantity_base' => -1200, 'cost_minor' => 96000]);
-        $this->assertDatabaseCount('inventory_movements', 2);
+        $this->assertDatabaseCount('inventory_movements', 3);
     }
 
     public function test_branch_menu_edit_and_customized_order_share_the_same_price(): void

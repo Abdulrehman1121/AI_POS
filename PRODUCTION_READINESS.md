@@ -15,7 +15,7 @@
 | Check | Result |
 |---|---|
 | PHP lint and changed-file Pint | Passed |
-| PHPUnit | 23 tests, 331 assertions passed |
+| PHPUnit | 24 tests, 350 assertions passed |
 | Standalone money smoke checks | 5 passed |
 | Frontend type check and production bundle | Passed |
 | Frontend lint and recommendation tests | Passed, 2 unit tests |
@@ -37,7 +37,7 @@ See the [0.9.4-dev validation record](docs/validation/edge-094.md) for environme
 
 ## Continuation from aecfaf3
 
-The extended Chromium scenario also covered branch pricing and translations, category and modifier editing, chosen variations and add-ons through offline checkout, station routing, receipt queue deduplication, reservations, staff access, purchase receiving, loyalty and consent, expense approval, counter coupons, staff pickup handover, independent cash variance approval, and branch ledger CSV download. Multi-worker MariaDB checks raced order, split and payment submissions and confirmed that an injected ledger write failure left payment and drawer state unchanged. Receiver tests covered archive replays, conflicts and retry after a missing acknowledgement. The archive currently contains order summaries only.
+The extended Chromium scenario also covered branch pricing and translations, category and modifier editing, chosen variations and add-ons through offline checkout, station routing, receipt queue deduplication, reservations, staff access, purchase receiving, stock lot adjustments, loyalty and consent, expense approval, counter coupons, staff pickup handover, independent cash variance approval, and branch ledger CSV download. Multi-worker MariaDB checks raced order, split and payment submissions and confirmed that an injected ledger write failure left payment and drawer state unchanged. Receiver tests covered archive replays, conflicts and retry after a missing acknowledgement. The archive currently contains order summaries only.
 
 The printer worker is opt-in. The browser suite exercised job creation and reuse. Physical printing and drawer control, independent WAN tests, fiscal workflows, and full operational and security review remain outstanding.
 

@@ -195,6 +195,39 @@ class CommercialWorkflowTest extends TestCase
         });
     }
 
+    public function test_stock_adjustments_keep_lot_and_branch_totals_in_sync(): void
+    {
+        $this->loginOwner();
+        $balance = $this->getJson('/api/staff/inventory/balances')->assertOk()->json('0');
+        $base = '/api/staff/inventory/balances/'.$balance['id'];
+        $add = [
+            'action' => 'add', 'quantity' => 7, 'unit_cost_minor' => 120, 'reason' => 'Correct opening count',
+            'idempotency_key' => (string) Str::uuid(),
+        ];
+        $first = $this->postJson($base.'/adjustments', $add)->assertCreated();
+        $batch = $first->json('batch_id');
+        $first->assertJsonPath('cost_minor', 840);
+        $this->postJson($base.'/adjustments', $add)->assertOk()->assertJsonPath('id', $first->json('id'));
+        $this->postJson($base.'/adjustments', array_replace($add, ['quantity' => 8]))->assertConflict();
+        $this->postJson($base.'/adjustments', array_replace($add, ['expires_on' => '2020-01-01', 'idempotency_key' => (string) Str::uuid()]))
+            ->assertUnprocessable();
+        $discard = [
+            'action' => 'discard', 'quantity' => 3, 'lot_id' => $batch, 'reason' => 'Damaged package',
+            'idempotency_key' => (string) Str::uuid(),
+        ];
+        $this->postJson($base.'/adjustments', $discard)->assertCreated()->assertJsonPath('quantity_base', -3);
+        $this->postJson($base.'/adjustments', $discard)->assertOk();
+        $this->postJson($base.'/adjustments', array_replace($discard, ['quantity' => 5, 'idempotency_key' => (string) Str::uuid()]))
+            ->assertUnprocessable();
+        $lots = $this->getJson($base.'/lots')->assertOk()->json('lots');
+        $this->assertSame(4, collect($lots)->firstWhere('id', $batch)['quantity_remaining']);
+        $this->assertDatabaseHas('inventory_balances', ['id' => $balance['id'], 'quantity_base' => $balance['quantity_base'] + 4]);
+
+        $other = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->withToken($other)->getJson($base.'/lots')->assertNotFound();
+        $this->postJson($base.'/adjustments', $discard)->assertNotFound();
+    }
+
     private function loginFor(string $email, string $password): string
     {
         $this->app['auth']->forgetGuards();

@@ -662,6 +662,8 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
                 'ingredients.reorder_level', 'units.code as unit', 'balances.quantity_base')
             ->orderBy('ingredients.name')->orderBy('locations.name')->get();
     });
+    require __DIR__.'/staff-stock.php';
+
     $operationalRoles = ['cashier', 'waiter', 'receptionist', 'chef', 'kitchen_staff', 'inventory_manager',
         'purchasing_manager', 'accountant', 'delivery_staff', 'cleaning_staff', 'marketing_manager'];
     $branchStaff = fn (User $user) => $scope(User::class, $user)

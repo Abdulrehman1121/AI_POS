@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, downloadCsv, errorMessage, money } from './api'
+import StockLots, { type StockBalance } from './StockLots'
 
 type SalesReport = {
   date: string
@@ -16,19 +17,11 @@ type SalesReport = {
   online_advisor?: boolean
 }
 
-type Balance = {
-  id: number
-  location: string
-  ingredient: string
-  quantity_base: number
-  reorder_level: number
-  unit: string
-}
-
 export default function OperationsReport({ page, token, currency }: { page: 'Sales' | 'Stock'; token: string; currency: string }) {
   const [date, setDate] = useState('')
   const [sales, setSales] = useState<SalesReport>()
-  const [balances, setBalances] = useState<Balance[]>()
+  const [balances, setBalances] = useState<StockBalance[]>()
+  const [selectedBalance, selectBalance] = useState<StockBalance>()
   const [error, setError] = useState('')
   const [revision, refresh] = useState(0)
   const [advice, setAdvice] = useState<{ source: 'local' | 'groq'; summary: string }>()
@@ -40,7 +33,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
     const options = { signal: AbortSignal.any([signal.signal, AbortSignal.timeout(8000)]) }
     const load = page === 'Sales'
       ? api<SalesReport>(`/staff/reports/sales${date ? `?date=${encodeURIComponent(date)}` : ''}`, token, undefined, options.signal).then(setSales)
-      : api<Balance[]>('/staff/inventory/balances', token, undefined, options.signal).then(setBalances)
+      : api<StockBalance[]>('/staff/inventory/balances', token, undefined, options.signal).then(setBalances)
     void load.catch((problem: unknown) => {
       if (!signal.signal.aborted) setError(errorMessage(problem))
     })
@@ -62,13 +55,16 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
       {error && <p role="alert">{error}</p>}
       {!error && balances === undefined && <p role="status">Loading stock balances…</p>}
       {balances && balances.length > 0 && <div className="report-table"><table>
-        <thead><tr><th scope="col">Ingredient</th><th scope="col">Location</th><th scope="col">Base quantity</th><th scope="col">Reorder level</th></tr></thead>
+        <thead><tr><th scope="col">Ingredient</th><th scope="col">Location</th><th scope="col">Base quantity</th><th scope="col">Reorder level</th><th scope="col">Stock lots</th></tr></thead>
         <tbody>{balances.map((balance) => <tr key={balance.id}>
           <th scope="row">{balance.ingredient}</th><td>{balance.location}</td>
           <td>{balance.quantity_base} {balance.unit}</td><td>{balance.reorder_level} {balance.unit}</td>
+          <td><button aria-label={`View lots for ${balance.ingredient} at ${balance.location}`} onClick={() => selectBalance(balance)}>View lots</button></td>
         </tr>)}</tbody>
       </table></div>}
       {balances?.length === 0 && <p>No stock balances have been recorded for this branch.</p>}
+      {selectedBalance && <StockLots key={selectedBalance.id} balance={selectedBalance} currency={currency} token={token}
+        onSaved={() => reload()} onClose={() => selectBalance(undefined)} />}
     </>
   }
 
