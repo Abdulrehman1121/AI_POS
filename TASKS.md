@@ -8,7 +8,7 @@
 - Add a local Compose demo, seed a recipe-backed ingredient, and implement verified dump restoration.
 - Preserve the original requirements and record verification results alongside the source.
 
-## Completed since aecfaf3
+## Completed in 0.9.5-dev since aecfaf3
 
 - Verified multi-worker order, split and payment retries on MariaDB, plus rollback after an injected ledger write failure. Added unpaid bill voids, pending payment discard, cash and manual digital refund recording, and settlement allocations that preserve invoice totals.
 - Added catalog entry creation, branch price and availability editing, Urdu and Roman Urdu dish translations, variants and extras in QR and counter carts, and branch kitchen station routing.
@@ -18,12 +18,16 @@
 - Added customer records, tracked marketing consent, audited manual loyalty adjustments, expense draft and approval, and branch coupon administration and counter redemption.
 - Added outbound order-summary archival with an opt-in HTTPS receiver. Receiver deduplicates by edge identity and sequence, rejects conflicting duplicates, and never imports live order or payment rows.
 
+- Added cashier-entered drawer adjustments, independent approval of closing variances, and a download of branch ledger postings by business date.
+- Added staff-managed pickup and delivery zones with server-quoted delivery fees, restricted contact details, and pickup-code handover.
+- Added optional Groq dining and business advisors. The local recommendation and sales summary remain available with Groq disabled or unavailable.
+
 ## Remaining work
 
-1. Add register variance approvals and cash adjustments, fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
+1. Add fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
 2. Complete menu categories, variation and modifier administration, stock adjustments and expiry handling, partial goods receiving, supplier payments, and accounting-grade profit reports.
-3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff attendance, data export and retention.
+3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff attendance, tenant and customer data exports, and retention controls.
 4. Add floor drag-and-drop and table transfers, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
-5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, delivery workflows and both optional AI integrations. Add a complete Urdu and Roman Urdu experience with RTL QA.
+5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.
 6. Extend optional archival beyond order summaries to operation events and reconciliation, with edge ownership and explicit conflict handling. Validate duplicate recovery during physical WAN flaps.
 7. Validate real fiscal requirements, reconcile trial payments and physical receipts, run performance and accessibility checks, and repeat deployment restoration on representative hardware.

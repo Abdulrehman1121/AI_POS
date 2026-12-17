@@ -11,6 +11,21 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, token = '', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await request(path, token, body, signal)
+  return response.status === 204 ? undefined as T : await response.json() as T
+}
+
+export async function downloadCsv(path: string, token: string, filename: string, signal: AbortSignal) {
+  const response = await request(path, token, undefined, signal)
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+}
+
+async function request(path: string, token: string, body: unknown, signal: AbortSignal | undefined) {
   const response = await fetch('/api' + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
@@ -31,7 +46,7 @@ export async function api<T>(path: string, token = '', body?: unknown, signal?: 
       Number.isFinite(retryAfter) ? retryAfter * 1000 : 0,
     )
   }
-  return response.status === 204 ? undefined as T : await response.json() as T
+  return response
 }
 
 export function errorMessage(error: unknown) {

@@ -232,6 +232,14 @@ export function useGuestWorkspace(qr: string) {
     setMessage('Request received')
   })
 
+  const onlineMeal = async (diners: number, budgetMinor: number) => {
+    if (!token) throw new Error('Join the table to request online meal advice.')
+    const result = await api<{ lines: { id: number; qty: number }[]; cost_minor: number }>('/guest/meal-advice', token, {
+      diners, budget_minor: budgetMinor,
+    }, timeout())
+    return { cost: result.cost_minor, draft: Object.fromEntries(result.lines.map((line) => [line.id, { qty: line.qty }])) }
+  }
+
   const feedback = (overall: number, comments: string) => run(async () => {
     if (!token) return
     await api('/guest/feedback', token, { overall, comments }, timeout())
@@ -240,7 +248,7 @@ export function useGuestWorkspace(qr: string) {
 
   return {
     menu, draft, pending, device, busy, orders, message, reachable, menuRevoked,
-    join, leave, changeDraft, order, release, request, feedback,
+    join, leave, changeDraft, order, release, request, feedback, onlineMeal,
     reconnect: () => { void refreshMenu(); void refreshOrders(); void retry(true) },
   }
 }

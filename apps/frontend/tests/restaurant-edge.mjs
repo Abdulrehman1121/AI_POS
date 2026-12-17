@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { chromium } from 'playwright'
@@ -219,9 +220,19 @@ try {
 
   await terminal.getByRole('button', { name: 'Sales', exact: true }).click()
   await terminal.getByText('Verified payment count', { exact: true }).waitFor()
+  await terminal.getByRole('button', { name: 'Summarize business day' }).click()
+  await terminal.getByText(/recorded .* in net sales across/).waitFor()
   const report = await staff.request.get(base + '/api/staff/reports/sales', { headers })
   assert.equal(report.status(), 200, await report.text())
-  assert.ok((await report.json()).verified_payments_minor >= orders[0].total_minor)
+  const sales = await report.json()
+  assert.ok(sales.verified_payments_minor >= orders[0].total_minor)
+  const ledgerDownload = terminal.waitForEvent('download')
+  await terminal.getByRole('button', { name: 'Download ledger CSV' }).click()
+  const ledger = await ledgerDownload
+  assert.equal(ledger.suggestedFilename(), `branch-ledger-${sales.date}.csv`)
+  const csv = await readFile(await ledger.path(), 'utf8')
+  assert.match(csv, /^entry_id,posted_at,invoice_id,payment_id,/)
+  assert.match(csv, /,revenue,(credit|debit),\d+/)
   await terminal.getByRole('button', { name: 'Stock', exact: true }).click()
   await terminal.getByRole('rowheader', { name: 'Chicken' }).waitFor()
   console.log('PASS branch ledger sales and seeded stock balance are visible')
@@ -268,7 +279,7 @@ try {
   await terminal.getByRole('button', { name: 'Registers', exact: true }).click()
   await terminal.getByLabel('Cash counted').fill((1000 + Number(amount)).toFixed(2))
   await terminal.getByRole('button', { name: 'Close register' }).click()
-  await terminal.getByText('Register closed and reconciled.', { exact: true }).waitFor()
+  await terminal.getByText('Register closed.', { exact: true }).waitFor()
   const zero = new Intl.NumberFormat('en-PK', { style: 'currency', currency: 'PKR' }).format(0)
   assert.ok((await terminal.getByText(/Last close/).innerText()).endsWith(`Variance ${zero}`))
   await terminal.getByRole('button', { name: 'Tables', exact: true }).click()
@@ -278,11 +289,41 @@ try {
   await terminal.getByRole('button', { name: 'Team', exact: true }).click()
   const staffName = `Test cashier ${Date.now()}`
   await terminal.getByLabel('Name', { exact: true }).fill(staffName)
-  await terminal.getByLabel('Email', { exact: true }).fill(`cashier-${Date.now()}@demo.test`)
+  const staffEmail = `cashier-${Date.now()}@demo.test`
+  await terminal.getByLabel('Email', { exact: true }).fill(staffEmail)
   await terminal.getByLabel('Staff role').selectOption('cashier')
   await terminal.getByLabel('Initial password').fill('browser-test-password-2026')
   await terminal.getByRole('button', { name: 'Create account' }).click()
   const member = terminal.locator('article').filter({ hasText: staffName })
+  await member.getByText(staffEmail).waitFor()
+
+  const cashierContext = await browser.newContext()
+  const cashier = await cashierContext.newPage()
+  await cashier.goto(base)
+  await cashier.getByLabel('Email', { exact: true }).fill(staffEmail)
+  await cashier.getByLabel('Password', { exact: true }).fill('browser-test-password-2026')
+  await cashier.getByRole('button', { name: 'Continue', exact: true }).click()
+  await cashier.getByRole('button', { name: 'Registers', exact: true }).click()
+  await cashier.getByLabel(/Opening float/).fill('100')
+  await cashier.getByRole('button', { name: 'Open register' }).click()
+  await cashier.getByLabel(/Adjustment amount/).fill('25')
+  await cashier.getByLabel('Adjustment reason').fill('Added change')
+  await cashier.getByRole('button', { name: 'Record cash adjustment' }).click()
+  await cashier.getByText('Cash adjustment recorded.', { exact: true }).waitFor()
+  await cashier.getByLabel(/Cash counted/).fill('120')
+  const closingNote = `Counted drawer ${Date.now()}`
+  await cashier.getByLabel('Closing note').fill(closingNote)
+  await cashier.getByRole('button', { name: 'Close register' }).click()
+  await cashier.getByText('Variance awaiting approval').waitFor()
+  await terminal.getByRole('button', { name: 'Registers', exact: true }).click()
+  const varianceCard = terminal.locator('article').filter({ hasText: closingNote })
+  await varianceCard.getByLabel('Review note').fill('Count independently checked')
+  await varianceCard.getByRole('button', { name: 'Approve variance' }).click()
+  await terminal.getByText('Register variance approved.', { exact: true }).waitFor()
+  await cashier.getByText('Variance approved', { exact: true }).waitFor()
+  await cashierContext.close()
+  await terminal.getByRole('button', { name: 'Team', exact: true }).click()
+  console.log('PASS a cashier records a drawer adjustment and a separate manager approves the variance')
   terminal.once('dialog', (dialog) => dialog.accept())
   await member.getByRole('button', { name: 'Revoke access' }).click()
   await member.getByText('Inactive', { exact: true }).waitFor()
@@ -355,6 +396,28 @@ try {
   const discounted = await staff.request.get(base + '/api/staff/orders', { headers })
   assert.ok((await discounted.json()).some((order) => order.coupon_code === coupon && order.discount_minor > 0))
   console.log('PASS customer consent and loyalty, expense approval and a branch coupon through counter checkout')
+
+  await terminal.getByLabel('Order channel').selectOption('pickup')
+  const pickupContact = `Pickup customer ${Date.now()}`
+  await terminal.getByLabel('Order contact name').fill(pickupContact)
+  await dish.getByRole('button', { name: 'Add dish' }).click()
+  await terminal.getByRole('button', { name: 'Submit order' }).click()
+  const pickupNotice = terminal.getByText(/Order received.*Pickup code/)
+  await pickupNotice.waitFor()
+  const [, pickupNumber, pickupCode] = (await pickupNotice.innerText()).match(/Order received · (\S+) · Pickup code (\S+)/)
+  await terminal.getByRole('button', { name: 'Kitchen', exact: true }).click()
+  const pickupTicket = terminal.locator('article').filter({ hasText: pickupNumber })
+  await pickupTicket.getByRole('button', { name: 'Start', exact: true }).click()
+  await pickupTicket.getByRole('button', { name: 'Mark ready', exact: true }).click()
+  await terminal.getByRole('button', { name: 'Dispatch', exact: true }).click()
+  const pickupCard = terminal.locator('article').filter({ hasText: pickupContact })
+  await pickupCard.getByLabel('Customer pickup code').fill('INVALID')
+  await pickupCard.getByRole('button', { name: 'Confirm handover' }).click()
+  await terminal.getByText('Verify the customer’s pickup code.').waitFor()
+  await pickupCard.getByLabel('Customer pickup code').fill(pickupCode)
+  await pickupCard.getByRole('button', { name: 'Confirm handover' }).click()
+  await pickupCard.getByText('pickup · served', { exact: true }).waitFor()
+  console.log('PASS staff pickup uses the kitchen workflow and verifies the handover code')
 
   console.log('PASS internal feedback, cleaning, waitlist seating and zero-variance cash reconciliation')
 } catch (error) {

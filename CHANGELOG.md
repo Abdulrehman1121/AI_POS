@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.5-dev
+
+- Added cashier corrections, refunds, cash drawer adjustments, independent variance approval and branch ledger CSV downloads.
+- Added branch menu edits and dish translations, offline variants and extras, kitchen stations, staff and reservations, purchase receiving, and receipt queueing.
+- Added CRM consent and loyalty adjustments, expense approvals, branch promotions and staff dispatch.
+- Added opt-in order-summary archival and Groq advisors with local fallback.
+
 ## 0.9.4-dev
 
 - Added locally cached guest ordering, persistent drafts, scoped queued retry, and stale-price protection.

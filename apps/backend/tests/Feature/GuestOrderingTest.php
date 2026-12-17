@@ -11,6 +11,7 @@ use App\Models\TableSession;
 use App\Models\User;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -96,6 +97,21 @@ class GuestOrderingTest extends TestCase
         $this->withToken($guest)->postJson('/api/guest/orders', $order)->assertOk()
             ->assertJsonPath('order.items.0.name_snapshot', 'Chicken Karahi · Large');
         $this->assertDatabaseHas('order_item_modifiers', ['modifier_id' => $modifier, 'price_delta_minor' => 10000]);
+    }
+
+    public function test_online_advisor_accepts_only_budgeted_current_menu_choices(): void
+    {
+        $token = $this->joinTable();
+        config(['advisors.dining' => true, 'advisors.groq_key' => 'test-key']);
+        Http::fakeSequence()
+            ->push(['choices' => [['message' => ['content' => json_encode(['lines' => [['id' => $this->product->id, 'qty' => 1]]])]]]])
+            ->push(['choices' => [['message' => ['content' => json_encode(['lines' => [['id' => $this->product->id, 'qty' => 50]]])]]]]);
+        $payload = ['diners' => 3, 'budget_minor' => 250000];
+        $this->withToken($token)->postJson('/api/guest/meal-advice', $payload)->assertOk()
+            ->assertJsonPath('lines.0.id', $this->product->id);
+        $this->postJson('/api/guest/meal-advice', $payload)->assertServiceUnavailable();
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertDatabaseCount('ai_request_logs', 2);
     }
 
     public function test_staff_cannot_open_a_table_from_another_restaurant(): void

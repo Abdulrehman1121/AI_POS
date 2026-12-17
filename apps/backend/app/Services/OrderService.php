@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Branch;
+use App\Models\DeliveryZone;
 use App\Models\IdempotencyRecord;
 use App\Models\KitchenStation;
 use App\Models\KitchenTicket;
@@ -101,14 +102,31 @@ final class OrderService
                     throw new DomainException('Unknown order channel.');
                 }
 
+                $fulfillment = $input['fulfillment_details'] ?? null;
+                $zone = null;
+                if ($fulfillment) {
+                    if (! Branch::query()->whereKey($branchId)->where('restaurant_id', $restaurantId)->where('accepts_remote_orders', true)->exists()) {
+                        throw new DomainException('Pickup and delivery are disabled for this branch.');
+                    }
+                    if ($channel === 'delivery') {
+                        $zone = DeliveryZone::query()->where('restaurant_id', $restaurantId)->where('branch_id', $branchId)
+                            ->where('is_active', true)->findOrFail($fulfillment['zone_id']);
+                        if ((int) $zone->fee_minor !== (int) $fulfillment['expected_fee_minor']) {
+                            throw new DomainException('The delivery fee has changed. Review the selected zone.');
+                        }
+                    }
+                }
                 $quote = $this->pricing->quote(
                     $restaurantId,
                     $branchId,
                     $lines,
                     isset($input['coupon']) ? (string) $input['coupon'] : null,
                     isset($input['customer_id']) ? (int) $input['customer_id'] : null,
-                    (int) ($input['delivery_fee_minor'] ?? 0),
+                    (int) ($zone?->fee_minor ?? $input['delivery_fee_minor'] ?? 0),
                 );
+                if ($zone && $quote['subtotal_minor'] < $zone->min_order_minor) {
+                    throw new DomainException('The order is below this delivery zone’s minimum.');
+                }
                 $this->consumePromotions($quote['promotion_ids']);
 
                 $hold = (bool) ($input['hold'] ?? false);
@@ -144,7 +162,8 @@ final class OrderService
                     'idempotency_key' => $key,
                     'priority' => ($input['priority'] ?? 'normal') === 'rush' ? 'rush' : 'normal',
                     'scheduled_for' => $scheduled ? $input['scheduled_for'] : null,
-                    'delivery_area' => $input['delivery_area'] ?? null,
+                    'delivery_area' => $zone?->name ?? $input['delivery_area'] ?? null,
+                    'fulfillment_details' => $fulfillment ? collect($fulfillment)->only(['name', 'phone', 'address'])->all() : null,
                     'delivery_fee_minor' => $quote['delivery_fee_minor'],
                     'pickup_token' => in_array($channel, ['pickup', 'takeaway'], true) ? strtoupper(Str::random(4)) : null,
                     'placed_by' => $actor?->id,
@@ -428,6 +447,6 @@ final class OrderService
             'coupon' => $input['coupon'] ?? null,
             'hold' => (bool) ($input['hold'] ?? false),
             'delivery_fee_minor' => (int) ($input['delivery_fee_minor'] ?? 0),
-        ]));
+        ] + (isset($input['fulfillment_details']) ? ['fulfillment' => $input['fulfillment_details']] : [])));
     }
 }

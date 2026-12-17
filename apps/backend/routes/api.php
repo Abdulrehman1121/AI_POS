@@ -32,6 +32,7 @@ use App\Models\WaitingEntry;
 use App\Services\AuditLogger;
 use App\Services\BillingService;
 use App\Services\EdgeOrderArchive;
+use App\Services\GroqAdvisor;
 use App\Services\NotificationService;
 use App\Services\OrderService;
 use App\Services\PricingService;
@@ -39,6 +40,7 @@ use App\Services\PurchasingService;
 use App\Services\ReceiptSpooler;
 use App\Services\SequenceService;
 use App\Services\TableSessionService;
+use App\Support\Money;
 use Endroid\QrCode\QrCode;
 use Endroid\QrCode\Writer\SvgWriter;
 use Illuminate\Http\Request;
@@ -46,6 +48,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
 Route::post('/login', function (Request $r) {
@@ -73,13 +76,13 @@ $table = function (string $qr): DiningTable {
 
     return $result;
 };
-Route::get('/menu/{qr}', function (string $qr, PricingService $pricing) use ($table) {
+Route::get('/menu/{qr}', function (string $qr, PricingService $pricing, GroqAdvisor $advisor) use ($table) {
     $diningTable = $table($qr);
     $restaurant = Restaurant::query()->findOrFail($diningTable->restaurant_id);
 
     return [
         'table' => $diningTable->only(['name', 'public_id']),
-        'restaurant' => $restaurant->only(['name', 'currency']),
+        'restaurant' => $restaurant->only(['name', 'currency']) + ['online_advisor' => $advisor->enabled('dining')],
         'products' => $pricing->menu($restaurant, (int) $diningTable->branch_id),
     ];
 })->middleware('throttle:180,1,public-menu:');
@@ -123,6 +126,36 @@ Route::post('/guest/service', function (Request $request, NotificationService $n
         return $call;
     }, 3);
 })->middleware('throttle:100,1,guest-service:');
+Route::post('/guest/meal-advice', function (Request $request, PricingService $pricing, GroqAdvisor $advisor) use ($guest) {
+    $session = $guest($request)['session'];
+    $input = $request->validate(['diners' => 'required|integer|min:1|max:50', 'budget_minor' => 'required|integer|min:1|max:99999999']);
+    abort_unless($advisor->enabled('dining'), 503, 'Online meal advice is unavailable.');
+    $restaurant = Restaurant::query()->findOrFail($session->restaurant_id);
+    $menu = collect($pricing->menu($restaurant, (int) $session->branch_id))
+        ->filter(fn ($item) => in_array($item['category']?->service_role, ['main', 'combo'], true)
+            && collect($item['modifier_groups'])->every(fn ($group) => $group['minimum'] === 0))
+        ->take(80)->keyBy('id');
+    $facts = $input + ['dishes' => $menu->map(fn ($item) => [
+        'id' => $item['id'], 'price_minor' => $item['price_minor'], 'serves' => $item['serves'],
+    ])->values()->all()];
+    $result = $advisor->ask((int) $session->restaurant_id, 'dining',
+        'Return JSON with lines, a list of distinct {id, qty}. Use the provided dishes only and cover at least diners within budget_minor. Return empty lines if impossible.', $facts);
+    $validation = Validator::make($result ?? [], [
+        'lines' => 'required|array|min:1|max:40', 'lines.*' => 'array:id,qty',
+        'lines.*.id' => 'required|integer|distinct', 'lines.*.qty' => 'required|integer|min:1|max:50',
+    ]);
+    abort_if($validation->fails(), 503, 'Online meal advice was unavailable for this budget.');
+    $cost = $servings = 0;
+    foreach ($validation->validated()['lines'] as $line) {
+        $dish = $menu->get($line['id']);
+        abort_unless($dish, 503, 'The suggested meal needs an unavailable dish.');
+        $cost += (int) $dish['price_minor'] * (int) $line['qty'];
+        $servings += (int) $dish['serves'] * (int) $line['qty'];
+    }
+    abort_if($cost > $input['budget_minor'] || $servings < $input['diners'], 503, 'The suggested meal does not meet those limits.');
+
+    return ['lines' => $validation->validated()['lines'], 'cost_minor' => $cost];
+})->middleware('throttle:10,1,online-meal:');
 Route::post('/guest/feedback', function (Request $request) use ($guest) {
     $session = $guest($request)['session'];
     $data = $request->validate(['overall' => 'required|integer|min:1|max:5', 'comments' => 'nullable|string|max:1000']);
@@ -280,12 +313,35 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     });
     Route::get('/staff/orders', fn (Request $r) => $scope(Order::class, $staff($r, 'orders.view'))->with(['items.modifiers', 'table:id,name', 'invoices' => fn ($query) => $query->where('status', '!=', 'void')])
         ->latest()->limit(100)->get());
-    Route::post('/staff/orders', function (Request $r) use ($staff, $lines) {
-        $u = $staff($r, 'orders.create');
+    Route::post('/staff/orders', function (Request $request, OrderService $orders) use ($staff, $lines) {
+        $user = $staff($request, 'orders.create');
+        $checkout = $request->validate($lines + [
+            'coupon' => 'nullable|alpha_dash:ascii|max:32', 'fulfillment' => 'sometimes|array:channel,name,phone,address,zone_id,expected_fee_minor',
+            'fulfillment.channel' => 'required_with:fulfillment|in:pickup,delivery',
+            'fulfillment.name' => 'required_with:fulfillment|string|max:120',
+            'fulfillment.phone' => 'nullable|required_if:fulfillment.channel,delivery|string|max:32',
+            'fulfillment.address' => 'nullable|required_if:fulfillment.channel,delivery|string|max:250',
+            'fulfillment.zone_id' => 'required_if:fulfillment.channel,delivery|integer|min:1',
+            'fulfillment.expected_fee_minor' => 'required_if:fulfillment.channel,delivery|integer|min:0',
+        ]);
+        $details = $checkout['fulfillment'] ?? null;
+        $channel = $details['channel'] ?? 'pos';
+        if ($channel === 'delivery') {
+            $staff($request, 'delivery.manage');
+        }
+        if ($details) {
+            unset($details['channel']);
+            ksort($details);
+        }
 
-        $checkout = $r->validate($lines + ['coupon' => 'nullable|alpha_dash:ascii|max:32']);
+        $result = $orders->place($checkout + [
+            'restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id, 'channel' => $channel, 'fulfillment_details' => $details,
+        ], $user);
+        if ($channel === 'pickup') {
+            $result['order']->makeVisible('pickup_token');
+        }
 
-        return app(OrderService::class)->place($checkout + ['restaurant_id' => $u->restaurant_id, 'branch_id' => $u->branch_id, 'channel' => 'pos'], $u);
+        return $result;
     });
     Route::post('/staff/orders/{id}/transition', function (Request $r, $id) use ($staff, $scope) {
         $v = $r->validate(['status' => 'required|in:accepted,preparing,ready,served,cancelled', 'item_ids' => 'sometimes|array', 'item_ids.*' => 'integer']);
@@ -293,7 +349,10 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
             'served' => 'orders.serve','cancelled' => 'orders.cancel',default => 'kitchen.update'
         });
 
-        return app(OrderService::class)->transition($scope(Order::class, $u)->findOrFail($id), $v['status'], $v['item_ids'] ?? [], $u);
+        $order = $scope(Order::class, $u)->findOrFail($id);
+        abort_if($v['status'] === 'served' && in_array($order->channel, ['pickup', 'delivery'], true), 422, 'Confirm this handover in Dispatch.');
+
+        return app(OrderService::class)->transition($order, $v['status'], $v['item_ids'] ?? [], $u);
     });
     Route::post('/staff/orders/{id}/invoice', function (Request $r, $id) use ($staff, $scope) {
         $u = $staff($r, 'payments.record');
@@ -478,11 +537,13 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return response()->noContent();
     });
-    Route::get('/staff/reports/sales', function (Request $request) use ($staff, $scope) {
-        $user = $staff($request, 'reports.view');
-        $data = $request->validate(['date' => 'sometimes|date_format:Y-m-d']);
+    $businessDay = function (User $user, ?string $day = null): Carbon {
         $timezone = Restaurant::query()->whereKey($user->restaurant_id)->value('timezone') ?: 'UTC';
-        $date = Carbon::parse($data['date'] ?? 'today', $timezone)->startOfDay();
+
+        return Carbon::parse($day ?? 'today', $timezone)->startOfDay();
+    };
+    $salesFigures = function (User $user, ?string $day = null) use ($scope, $businessDay): array {
+        $date = $businessDay($user, $day);
         $from = $date->copy()->setTimezone(config('app.timezone'));
         $until = $date->copy()->addDay()->setTimezone(config('app.timezone'));
 
@@ -500,7 +561,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
             ->where('created_at', '>=', $from)->where('created_at', '<', $until);
 
         return [
-            'date' => $date->toDateString(), 'timezone' => $timezone,
+            'date' => $date->toDateString(), 'timezone' => $date->getTimezone()->getName(),
             'recorded_recipe_cost_minor' => (int) (clone $stock)->sum('cost_minor'),
             'movements_without_cost' => $stock->whereNull('cost_minor')->count(),
             'approved_expenses_minor' => (int) $scope(Expense::class, $user)->where('status', 'approved')
@@ -512,7 +573,60 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
             'verified_payments_minor' => (int) (clone $collected)->sum('amount_minor'),
             'verified_payment_count' => $collected->count(),
         ];
+    };
+    Route::get('/staff/reports/sales', function (Request $request, GroqAdvisor $advisor) use ($staff, $salesFigures) {
+        $user = $staff($request, 'reports.view');
+        $data = $request->validate(['date' => 'sometimes|date_format:Y-m-d']);
+
+        return $salesFigures($user, $data['date'] ?? null) + ['online_advisor' => $advisor->enabled('business') && $user->hasPermission('insights.view')];
     });
+    Route::get('/staff/reports/ledger.csv', function (Request $request) use ($staff, $scope, $businessDay) {
+        $user = $staff($request, 'reports.view');
+        $data = $request->validate(['date' => 'required|date_format:Y-m-d']);
+        $date = $businessDay($user, $data['date']);
+        $timezone = $date->getTimezone();
+        $from = $date->copy()->setTimezone(config('app.timezone'));
+        $until = $date->copy()->addDay()->setTimezone(config('app.timezone'));
+        $entries = $scope(LedgerEntry::class, $user)->where('created_at', '>=', $from)->where('created_at', '<', $until)
+            ->select(['id', 'created_at', 'invoice_id', 'payment_id', 'refund_id', 'expense_id', 'account', 'direction', 'amount_minor']);
+        $entries->where('id', '<=', $entries->max('id') ?? 0);
+
+        return response()->streamDownload(function () use ($entries, $timezone) {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, ['entry_id', 'posted_at', 'invoice_id', 'payment_id', 'refund_id', 'expense_id', 'account', 'direction', 'amount_minor'], ',', '"', '');
+            foreach ($entries->lazyById(500) as $entry) {
+                fputcsv($output, [
+                    $entry->id, $entry->created_at->copy()->setTimezone($timezone)->toIso8601String(),
+                    $entry->invoice_id, $entry->payment_id, $entry->refund_id, $entry->expense_id,
+                    $entry->account, $entry->direction, $entry->amount_minor,
+                ], ',', '"', '');
+            }
+            fclose($output);
+        }, 'branch-ledger-'.$date->toDateString().'.csv', ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'no-store']);
+    })->middleware('throttle:12,1,ledger-export:');
+    Route::post('/staff/reports/advice', function (Request $request, GroqAdvisor $advisor) use ($staff, $salesFigures) {
+        $user = $staff($request, 'reports.view');
+        $data = $request->validate(['date' => 'sometimes|date_format:Y-m-d', 'online' => 'required|boolean']);
+        $figures = $salesFigures($user, $data['date'] ?? null);
+        $currency = Restaurant::query()->whereKey($user->restaurant_id)->value('currency');
+        if ($data['online']) {
+            $staff($request, 'insights.view');
+            $reply = $advisor->ask((int) $user->restaurant_id, 'business',
+                'Return JSON with one summary string under 500 characters. Summarize these figures, labeled in minor currency units. Do not infer profit, forecasts or missing numbers.', $figures + ['currency' => $currency]);
+            if (is_string($reply['summary'] ?? null) && trim($reply['summary']) !== '') {
+                return ['source' => 'groq', 'summary' => Str::limit($reply['summary'], 500)];
+            }
+        }
+
+        $net = Money::format($figures['net_sales_minor'], $currency);
+        $expenses = Money::format($figures['approved_expenses_minor'], $currency);
+
+        return [
+            'source' => 'local',
+            'summary' => sprintf('%s recorded %s in net sales across %d verified payments and %s in approved expenses. Recipe stock costs cover recorded movements only.',
+                $figures['date'], $net, $figures['verified_payment_count'], $expenses),
+        ];
+    })->middleware('throttle:10,1,online-sales-advice:');
     Route::get('/staff/inventory/balances', function (Request $request) use ($staff) {
         $user = $staff($request, 'inventory.manage');
 
@@ -640,11 +754,17 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
             ->select('id', 'overall', 'comments', 'created_at')->latest()->limit(100)->get();
     });
     Route::get('/staff/registers', function (Request $request) use ($staff, $scope) {
-        $user = $staff($request, 'payments.record');
+        $user = $staff($request, $request->user()->hasPermission('payments.record') ? 'payments.record' : 'registers.review');
+        $reviews = $user->hasPermission('registers.review')
+            ? $scope(CashSession::class, $user)->where('status', 'closed')->where('variance_minor', '!=', 0)
+                ->whereNull('variance_reviewed_at')->where('user_id', '!=', $user->id)
+                ->latest('closed_at')->limit(100)->get(['id', 'cash_register_id', 'expected_minor', 'actual_minor', 'variance_minor', 'notes', 'closed_at'])
+            : [];
 
         return [
             'registers' => $scope(CashRegister::class, $user)->where('is_active', true)->get(),
-            'sessions' => $scope(CashSession::class, $user)->where('user_id', $user->id)->latest()->limit(20)->get(),
+            'sessions' => $scope(CashSession::class, $user)->where('user_id', $user->id)->latest('id')->limit(20)->get(),
+            'reviews' => $reviews,
         ];
     });
     Route::post('/staff/registers/{id}/open', function (Request $request, int $id, BillingService $billing) use ($staff) {
@@ -655,10 +775,28 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     });
     Route::post('/staff/register-sessions/{id}/close', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
         $user = $staff($request, 'payments.record');
-        $data = $request->validate(['actual_minor' => 'required|integer|min:0|max:99999999']);
+        $data = $request->validate(['actual_minor' => 'required|integer|min:0|max:99999999', 'notes' => 'nullable|string|max:250']);
         $session = $scope(CashSession::class, $user)->where('user_id', $user->id)->findOrFail($id);
 
-        return $billing->closeRegister($session, (int) $data['actual_minor']);
+        return $billing->closeRegister($session, (int) $data['actual_minor'], $data['notes'] ?? null);
+    });
+    Route::post('/staff/register-sessions/{id}/adjustments', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
+        $user = $staff($request, 'payments.record');
+        $data = $request->validate([
+            'amount_minor' => 'required|integer|min:-99999999|max:99999999|not_in:0',
+            'reason' => 'required|string|max:250', 'idempotency_key' => 'required|uuid',
+        ]);
+        $session = $scope(CashSession::class, $user)->where('user_id', $user->id)->findOrFail($id);
+
+        return $billing->adjustRegister($session, $user, (int) $data['amount_minor'], $data['reason'], $data['idempotency_key']);
+    });
+    Route::post('/staff/register-sessions/{id}/review', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
+        $user = $staff($request, 'registers.review');
+        $data = $request->validate(['note' => 'required|string|max:250']);
+        $session = $scope(CashSession::class, $user)->findOrFail($id);
+        $billing->reviewRegisterVariance($session, $user, $data['note']);
+
+        return response()->noContent();
     });
     Route::post('/staff/invoices/{id}/pay', function (Request $r, $id) use ($staff, $scope) {
         $u = $staff($r, 'payments.record');
@@ -734,6 +872,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         return $alerts;
     };
     require __DIR__.'/staff-commercial.php';
+    require __DIR__.'/staff-dispatch.php';
 
     Route::get('/staff/notifications', fn (Request $request) => $branchAlerts($request)->latest('id')->limit(50)
         ->get(['id', 'title', 'body', 'severity', 'created_at', 'acknowledged_at']));

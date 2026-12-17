@@ -1,6 +1,6 @@
 # Trifold Restaurant OS
 
-Version **0.9.4-dev**. The edge workflow supports table QR ordering, an offline guest cart and queue, kitchen and service operations, equal invoice splits, cash and manual digital payments, register reconciliation, feedback, and waitlist seating. See [implementation status](IMPLEMENTATION_STATUS.md) and the [readiness report](PRODUCTION_READINESS.md) for release scope and verification.
+Version **0.9.5-dev**. The edge workflow supports table QR ordering, an offline guest cart and queue, kitchen and service operations, equal invoice splits, cash and manual digital payments, register reconciliation, feedback, and waitlist seating. See [implementation status](IMPLEMENTATION_STATUS.md) and the [readiness report](PRODUCTION_READINESS.md) for release scope and verification.
 
 ## Local demo
 

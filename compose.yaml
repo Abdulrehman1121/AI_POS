@@ -33,6 +33,14 @@ services:
       CACHE_STORE: database
       QUEUE_CONNECTION: database
       LOG_CHANNEL: stderr
+      TRIFOLD_GROQ_KEY: ${TRIFOLD_GROQ_KEY:-}
+      TRIFOLD_GROQ_MODEL: ${TRIFOLD_GROQ_MODEL:-llama-3.3-70b-versatile}
+      TRIFOLD_GROQ_DINING: ${TRIFOLD_GROQ_DINING:-false}
+      TRIFOLD_GROQ_BUSINESS: ${TRIFOLD_GROQ_BUSINESS:-false}
+      TRIFOLD_SYNC_SOURCE_ID: ${TRIFOLD_SYNC_SOURCE_ID:-}
+      TRIFOLD_SYNC_TOKEN: ${TRIFOLD_SYNC_TOKEN:-}
+      TRIFOLD_SYNC_DESTINATION: ${TRIFOLD_SYNC_DESTINATION:-}
+      TRIFOLD_SYNC_RECEIVE: ${TRIFOLD_SYNC_RECEIVE:-false}
     depends_on:
       db: {condition: service_healthy}
     volumes: [app_storage:/app/storage]

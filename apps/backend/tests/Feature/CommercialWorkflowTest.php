@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Order;
 use App\Models\Product;
+use App\Models\User;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -69,6 +73,135 @@ class CommercialWorkflowTest extends TestCase
         }
         $this->assertDatabaseHas('orders', ['id' => $orderId, 'status' => 'completed']);
         $this->assertDatabaseCount('payments', 0);
+    }
+
+    public function test_pickup_and_delivery_quote_zone_fee_and_protect_contact_details(): void
+    {
+        $this->loginOwner();
+        $zone = $this->postJson('/api/staff/delivery/zones', [
+            'name' => 'Test zone', 'fee_minor' => 6000, 'min_order_minor' => 5000,
+        ])->assertCreated()->json('id');
+        $product = Product::query()->where('slug', 'chicken-biryani')->firstOrFail();
+        $payload = [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $product->id, 'qty' => 1]],
+            'fulfillment' => ['channel' => 'delivery', 'name' => 'Example order contact',
+                'phone' => '0000000000', 'address' => 'Test address', 'zone_id' => $zone, 'expected_fee_minor' => 6000],
+        ];
+        $id = $this->postJson('/api/staff/orders', $payload)->assertOk()
+            ->assertJsonPath('order.delivery_fee_minor', 6000)->assertJsonMissingPath('order.fulfillment_details')->json('order.id');
+        $this->assertStringNotContainsString('Test address', Order::query()->findOrFail($id)->getRawOriginal('fulfillment_details'));
+        $this->getJson('/api/staff/dispatch')->assertOk()->assertJsonPath('0.fulfillment_details.address', 'Test address');
+        $this->postJson('/api/staff/orders', $payload)->assertOk()->assertJsonPath('order.id', $id);
+
+        $pickup = $this->postJson('/api/staff/orders', array_replace($payload, [
+            'idempotency_key' => (string) Str::uuid(), 'fulfillment' => ['channel' => 'pickup', 'name' => 'Pickup tester'],
+        ]))->assertOk()->json('order');
+        foreach (['preparing', 'ready'] as $status) {
+            $this->postJson('/api/staff/orders/'.$pickup['id'].'/transition', ['status' => $status])->assertOk();
+        }
+        $this->postJson('/api/staff/orders/'.$pickup['id'].'/transition', ['status' => 'served'])->assertUnprocessable();
+        $this->getJson('/api/staff/dispatch')->assertOk()->assertJsonMissingPath('0.pickup_token');
+        $this->getJson('/api/staff/orders')->assertOk()->assertJsonMissingPath('0.pickup_token');
+        $handover = '/api/staff/dispatch/'.$pickup['id'].'/complete';
+        $this->postJson($handover, ['pickup_token' => 'WRONG'])->assertUnprocessable();
+        $this->postJson($handover, ['pickup_token' => $pickup['pickup_token']])->assertNoContent();
+        $this->assertDatabaseHas('orders', ['id' => $pickup['id'], 'status' => 'served']);
+    }
+
+    public function test_drawer_adjustments_are_idempotent_and_variances_require_an_independent_branch_reviewer(): void
+    {
+        $this->loginOwner();
+        $ownerToken = substr($this->defaultHeaders['Authorization'], 7);
+        $otherToken = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->app['auth']->forgetGuards();
+        $registrations = $this->withToken($ownerToken)->getJson('/api/staff/registers')->assertOk();
+        $register = $registrations->json('registers.0.id');
+        $this->postJson('/api/staff/team', [
+            'name' => 'Test Cashier', 'email' => 'test-cashier@example.test',
+            'password' => 'test-cashier-password', 'role' => 'cashier',
+        ])->assertSuccessful();
+        $cashierToken = $this->loginFor('test-cashier@example.test', 'test-cashier-password');
+        $session = $this->withToken($cashierToken)->postJson('/api/staff/registers/'.$register.'/open', ['opening_minor' => 10000])->assertCreated()->json('id');
+        $route = '/api/staff/register-sessions/'.$session;
+        $adjustment = ['amount_minor' => -2500, 'reason' => 'Change transferred', 'idempotency_key' => (string) Str::uuid()];
+        $this->postJson($route.'/adjustments', $adjustment)->assertSuccessful();
+        $this->postJson($route.'/adjustments', $adjustment)->assertSuccessful();
+        $this->postJson($route.'/adjustments', array_replace($adjustment, ['amount_minor' => -2501]))->assertConflict();
+        $this->postJson($route.'/adjustments', array_replace($adjustment, ['amount_minor' => -8000, 'idempotency_key' => (string) Str::uuid()]))->assertUnprocessable();
+        $this->assertDatabaseCount('cash_movements', 1);
+        $close = ['actual_minor' => 7800, 'notes' => 'Counted twice'];
+        $this->postJson($route.'/close', $close)->assertOk()->assertJsonPath('variance_minor', 300);
+        $this->postJson($route.'/close', $close)->assertOk()->assertJsonPath('variance_minor', 300);
+        $this->postJson($route.'/adjustments', $adjustment)->assertSuccessful();
+        $review = ['note' => 'Verified against paper count'];
+        $this->postJson($route.'/review', $review)->assertForbidden();
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($otherToken)->postJson($route.'/review', $review)->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($ownerToken)->getJson('/api/staff/registers')->assertOk()->assertJsonPath('reviews.0.id', $session);
+        $this->postJson($route.'/review', $review)->assertNoContent();
+        $this->postJson($route.'/review', $review)->assertNoContent();
+        $this->postJson($route.'/review', ['note' => 'Changed after approval'])->assertConflict();
+        $this->assertDatabaseHas('cash_sessions', ['id' => $session, 'variance_minor' => 300, 'variance_review_note' => $review['note']]);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'register.variance.approved', 'subject_id' => $session]);
+        $this->getJson('/api/staff/registers')->assertOk()->assertJsonCount(0, 'reviews');
+    }
+
+    public function test_ledger_export_uses_the_business_day_and_excludes_other_branches(): void
+    {
+        $this->loginOwner();
+        $owner = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $other = User::query()->where('email', 'owner2@demo.test')->firstOrFail();
+        foreach ([
+            [$owner, '2026-04-10 18:59:59', 1000],
+            [$owner, '2026-04-10 19:00:00', 2000],
+            [$other, '2026-04-11 02:00:00', 3000],
+            [$owner, '2026-04-11 19:00:00', 4000],
+        ] as [$user, $postedAt, $amount]) {
+            DB::table('ledger_entries')->insert([
+                'restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id,
+                'account' => 'revenue', 'direction' => 'credit', 'amount_minor' => $amount,
+                'created_at' => $postedAt, 'updated_at' => $postedAt, 'memo' => 'Private reference',
+            ]);
+        }
+        $response = $this->getJson('/api/staff/reports/ledger.csv?date=2026-04-11')->assertOk()
+            ->assertDownload('branch-ledger-2026-04-11.csv');
+        $rows = explode("\n", trim($response->streamedContent()));
+        $this->assertCount(2, $rows);
+        $this->assertStringContainsString('2026-04-11T00:00:00+05:00,,,,,revenue,credit,2000', $rows[1]);
+        $this->assertStringNotContainsString('Private reference', implode("\n", $rows));
+        $this->getJson('/api/staff/reports/ledger.csv?date=2026-04-31')->assertUnprocessable();
+    }
+
+    public function test_business_advisor_uses_branch_aggregates_and_falls_back_when_groq_is_unavailable(): void
+    {
+        $this->loginOwner();
+        config(['advisors.business' => true, 'advisors.groq_key' => 'fake-key']);
+        Http::preventStrayRequests();
+        Http::fake(['api.groq.com/*' => Http::sequence()
+            ->push(['choices' => [['message' => ['content' => '{"summary":"Daily branch summary."}']]]])
+            ->push([], 503)]);
+        $input = ['date' => '2026-04-11', 'online' => true];
+        $this->postJson('/api/staff/reports/advice', $input)->assertOk()->assertJsonPath('source', 'groq')
+            ->assertJsonPath('summary', 'Daily branch summary.');
+        $this->postJson('/api/staff/reports/advice', $input)->assertOk()->assertJsonPath('source', 'local');
+        Http::assertSent(function ($request) {
+            $facts = json_decode($request['messages'][1]['content'], true, flags: JSON_THROW_ON_ERROR);
+
+            return $facts['date'] === '2026-04-11' && isset($facts['net_sales_minor'], $facts['verified_payment_count'])
+                && ! isset($facts['restaurant_id'], $facts['branch_id'], $facts['customers']);
+        });
+    }
+
+    private function loginFor(string $email, string $password): string
+    {
+        $this->app['auth']->forgetGuards();
+        $token = $this->postJson('/api/login', compact('email', 'password'))->assertOk()->json('token');
+        $this->app['auth']->forgetGuards();
+
+        return $token;
     }
 
     private function loginOwner(): void

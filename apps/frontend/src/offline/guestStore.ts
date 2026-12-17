@@ -22,7 +22,7 @@ export type ItemChoice = { variation_id?: number; modifier_ids?: number[] }
 
 export type Menu = {
   table: { name: string; public_id: string }
-  restaurant: { name: string; currency: string }
+  restaurant: { name: string; currency: string; online_advisor?: boolean }
   products: Product[]
 }
 

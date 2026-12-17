@@ -422,7 +422,10 @@ final class BillingService
         return DB::transaction(function () use ($session, $actual, $notes) {
             $locked = CashSession::withoutGlobalScopes()->whereKey($session->id)->lockForUpdate()->firstOrFail();
             if ($locked->status !== 'open') {
-                throw new DomainException('This shift is already closed.');
+                if ((int) $locked->actual_minor === $actual && $locked->notes === $notes) {
+                    return $locked;
+                }
+                throw new DomainException('This shift is already closed.', 409);
             }
             $movements = (int) CashMovement::query()->where('cash_session_id', $locked->id)->sum('amount_minor');
             $expected = (int) $locked->opening_minor + $movements;
@@ -436,6 +439,67 @@ final class BillingService
 
             return $locked;
         });
+    }
+
+    public function adjustRegister(CashSession $session, User $user, int $amount, string $reason, string $key): CashMovement
+    {
+        return DB::transaction(function () use ($session, $user, $amount, $reason, $key) {
+            $locked = CashSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            $existing = $locked->movements()->where('idempotency_key', $key)->first();
+            if ($existing) {
+                if ((int) $existing->amount_minor !== $amount || $existing->note !== $reason) {
+                    throw new DomainException('This adjustment was already submitted with different details.', 409);
+                }
+
+                return $existing;
+            }
+            if ($locked->status !== 'open') {
+                throw new DomainException('The register is closed.', 409);
+            }
+            $balance = (int) $locked->opening_minor + (int) $locked->movements()->sum('amount_minor');
+            if ($balance + $amount < 0) {
+                throw new DomainException('This withdrawal exceeds the expected drawer balance.');
+            }
+            $movement = $locked->movements()->create([
+                'type' => $amount > 0 ? 'adjustment_in' : 'adjustment_out',
+                'amount_minor' => $amount,
+                'note' => $reason,
+                'user_id' => $user->id,
+                'idempotency_key' => $key,
+            ]);
+            $this->audit->log($user->restaurant_id, $user->id, 'register.adjusted', CashSession::class, $locked->id, [
+                'amount_minor' => $amount, 'movement_id' => $movement->id,
+            ]);
+
+            return $movement;
+        }, 3);
+    }
+
+    public function reviewRegisterVariance(CashSession $session, User $reviewer, string $note): void
+    {
+        DB::transaction(function () use ($session, $reviewer, $note) {
+            $locked = CashSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            if ((int) $locked->user_id === $reviewer->id) {
+                throw new DomainException('A different staff member must review this variance.', 403);
+            }
+            if ($locked->status !== 'closed' || (int) $locked->variance_minor === 0) {
+                throw new DomainException('There is no variance to review.');
+            }
+            if ($locked->variance_reviewed_at) {
+                if ((int) $locked->variance_reviewed_by === $reviewer->id && $locked->variance_review_note === $note) {
+                    return;
+                }
+                throw new DomainException('This variance has already been reviewed.', 409);
+            }
+            $locked->update([
+                'variance_reviewed_by' => $reviewer->id,
+                'variance_reviewed_at' => now(),
+                'variance_review_note' => $note,
+            ]);
+            $this->audit->log($reviewer->restaurant_id, $reviewer->id, 'register.variance.approved', CashSession::class, $locked->id, [
+                'variance_minor' => $locked->variance_minor,
+            ]);
+        }, 3);
     }
 
     /** @param  iterable<int, OrderItem>  $items */

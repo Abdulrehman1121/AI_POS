@@ -12,13 +12,13 @@ Scope follows [the supplied master specification](docs/MASTER_REQUIREMENTS.txt).
 | 6. Onboarding | Partial | CLI provisions a restaurant, branch, owner and operational defaults. Web onboarding remains open. |
 | 7. Digital menu | Partial | `GuestWorkspace.tsx`, branch-specific prices and availability, notes, category search and bundled image. Guest variations, extras and translated product names/descriptions work. Full multilingual controls and administration remain open. |
 | 8. QR/table sessions | Partial | Permanent QR export, guest PIN, durable failed-attempt lock, expiry, close and clean. Staff can renew access and rotate the join PIN. Approval UI, device transfer and QR administration remain open. |
-| 9. Dining assistant | Partial | Local budget/portion recommendation in `offline/meal.ts`. No Groq provider, multilingual parsing, or allergy-aware recommendations. |
+| 9. Dining assistant | Partial | Local budget and portion recommendations plus an opt-in Groq suggestion validated against current menu IDs and the stated budget. Multilingual parsing and allergy-aware recommendations remain open. |
 | 10. Cashier POS | Partial | Counter order, branch orders, kitchen state, invoice and payment panels. Cash and digital refund recording are available. Held orders, discounts and advanced touch workflows remain open. |
 | 11. Floor and tables | Partial | Available, occupied and cleaning states, table order and bill status, table list. Floor and table editor supports coordinates and a live layout. Drag editing and transfer/merge remain open. |
 | 12. Kitchen display | Partial | Tickets persisted by `OrderService`, preparation, ready and served buttons and local polling. Branch station assignment and filtering are available. Kitchen print routing and timing analytics remain open. |
 | 13. Waiter/service | Partial | Guest service and bill requests, completion and serve actions. Assigned waiter views, acknowledgments and escalation remain open. |
 | 14. Waiting and reservations | Partial | Add, list, seat or remove waiting parties using branch and capacity checks. Reservations support branch table selection, overlap checks, cancellation and seating. |
-| 15. Payments/registers | Partial | Open/close register, exact cash, equal splits, Raast/card/bank/wallet references and manual verification, printable receipt. Unpaid bill void, unverified payment correction and refunds available. Cash adjustments and fiscal reconciliation remain open. |
+| 15. Payments/registers | Partial | Open/close register, exact cash, equal splits, Raast/card/bank/wallet references and manual verification, printable receipt. Unpaid bill void, unverified payment correction and refunds available. Drawer movements and independent variance review are available. Fiscal reconciliation remains open. |
 | 16. Menu management | Partial | Restaurant dish creation, branch details, translations and station assignment. Category and customization authoring, scheduled availability and bulk import remain open. |
 | 17. Inventory/recipes | Partial | Recipe stock deduction and idempotency tested with a seeded ingredient. Branch stock balance view works. Approved purchases add stock at their recorded unit cost. Preparation snapshots batch costs. Stock adjustments, expiry handling and complete profit reports remain open. |
 | 18. Purchasing | Partial | Add suppliers, draft and approve purchase orders, and receive a full purchase once into branch stock. Partial receiving and supplier payments remain open. |
@@ -27,11 +27,11 @@ Scope follows [the supplied master specification](docs/MASTER_REQUIREMENTS.txt).
 | 21. Marketing | Partial domain service | Branch coupon setup, enable/disable and counter redemption. Campaign automation, outreach and attribution remain open. |
 | 22. Feedback/reviews | Partial | Anonymous guest feedback, recent staff view. Follow-up and Google Reviews surfaces remain open. |
 | 23. Staff/permissions | Partial | Sanctum and catalog permissions enforced on staff endpoints. Branch staff provisioning, password reset and revocation are available. Attendance and stronger identity remain open. |
-| 24. Remote ordering/delivery | Schema and partial service | Some channel fields. Remote ordering and fulfillment UI remain open. |
-| 25. Reports | Partial | Branch daily sales ledger totals and date filter. Known recipe stock cost and completeness are displayed. Accounting profit and exports remain open. |
-| 26. Business assistant | Open | No report-backed assistant. |
+| 24. Remote ordering/delivery | Partial | Staff pickup and delivery checkout, zone fees, restricted contact details and dispatch handover. Public remote checkout, delivery routing, and tracking remain open. |
+| 25. Reports | Partial | Branch daily sales ledger totals and date filter. Known recipe stock cost and completeness are displayed. CSV of branch ledger postings by business date is available. Accounting profit and broader exports remain open. |
+| 26. Business assistant | Partial | Local daily sales summary plus opt-in Groq summaries of authorized branch aggregates. Broader analytical and forecasting features remain open. |
 | 27. Hardware | Partial | Browser receipt and QR export. Receipt queue and opt-in LAN ESC/POS worker are available. Physical printer and drawer validation remain open. |
-| 28. Pakistan settings | Partial | PKR, Asia/Karachi, Raast and manual digital workflows. Urdu, Roman Urdu, fiscal integrations and statutory validation remain open. |
+| 28. Pakistan settings | Partial | PKR, Asia/Karachi, Raast and manual digital workflows. Urdu and Roman Urdu dish translations are available. Full UI localization, fiscal integrations and statutory validation remain open. |
 | 29. Notifications | Partial | Branch alert inbox and acknowledgement over local polling. Per-user settings and escalation remain open. |
 | 30. Design | Partial | Responsive staff and guest views, local fonts, controls, connection and empty states. Dark mode, RTL, advanced keyboard and accessibility coverage remain open. |
 | 31. Data architecture | Partial | Existing migrations, edge ER diagram, SQLite and MariaDB migration verification. Full schema review remains open. |

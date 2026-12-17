@@ -65,3 +65,16 @@ php artisan edge-sync:send restaurant-slug
 ```
 
 The command sends order number, channel, public order ID and total. Its receiver stores an append-only archive without touching live order, payment or inventory records. A missing acknowledgement leaves events queued with backoff. Keep the same source UUID when retrying or restoring the same edge database. For a new independent edge, use a new source identity. The current receiver configuration accepts one configured source. Multi-entity synchronization remains open.
+
+
+### Optional Groq advisors
+
+The guest meal suggestion and the staff business-day summary work locally by default. To enable the online actions, configure the server with `TRIFOLD_GROQ_KEY` and set `TRIFOLD_GROQ_DINING=true`, `TRIFOLD_GROQ_BUSINESS=true`, or both. Set `TRIFOLD_GROQ_MODEL` for the model supported by your Groq account. Keep the key in the protected backend environment.
+
+The online action requires an explicit request. Dining sends numeric menu identifiers, prices and serving counts, plus the chosen headcount and budget. Business sends authorized branch report aggregates, the business date, timezone and currency. Groq unavailability leaves the local options available. Checkout and reporting can run with both settings disabled.
+
+### Dispatch and cash review
+
+In Dispatch, a branch manager can enable staff-managed orders and add delivery zones with fees and minimums. Staff take pickup or delivery orders in POS. A pickup handover requires the customer's code after the kitchen marks the order ready. The dispatch desk is permission-scoped and delivery contact details are encrypted with the backend application key. Retain that key with the protected backup recovery material.
+
+Use Registers to record cash added or removed with a reason and to close a shift with a counted amount. A different staff member with register review permission can approve a discrepancy in the same branch. The adjustment and approval are audited. Sales can download branch ledger postings for the selected business day with amounts in minor currency units.

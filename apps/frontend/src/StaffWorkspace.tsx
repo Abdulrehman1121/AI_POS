@@ -14,10 +14,12 @@ import ReservationsPanel from './ReservationsPanel'
 import PrinterPanel from './PrinterPanel'
 import BranchAlerts from './BranchAlerts'
 import CommercialWorkspace from './CommercialWorkspace'
+import DispatchDesk, { type DeliveryOptions } from './DispatchDesk'
 import './App.css'
 
 type User = { name: string; email: string }
 type Auth = { token: string; user: User; permissions: string[]; restaurant?: { name: string; currency: string } }
+type Fulfillment = { channel: 'pickup' | 'delivery'; name: string; phone?: string; address?: string; zone_id?: number; expected_fee_minor?: number }
 type StaffOrder = Order & {
   dining_table_id: number | null
   channel: string
@@ -28,11 +30,11 @@ type Table = { id: number; name: string; public_id: string; occupancy: string; o
 type ServiceCall = { id: number; type: string; dining_table_id: number }
 type Code = { image: string; url: string }
 type Dialog = { title: string; code: Code } | null
-type Page = 'Orders' | 'POS' | 'Tables' | 'Kitchen' | 'Service' | 'Registers' | 'Waiting list' | 'Feedback' | 'Sales' | 'Stock' | 'Edit menu' | 'Purchases' | 'Team' | 'Floor plan' | 'Reservations' | 'Notifications' | 'Printers' | 'Customers' | 'Expenses' | 'Promotions'
+type Page = 'Orders' | 'POS' | 'Tables' | 'Kitchen' | 'Service' | 'Registers' | 'Waiting list' | 'Feedback' | 'Sales' | 'Stock' | 'Edit menu' | 'Purchases' | 'Team' | 'Floor plan' | 'Reservations' | 'Notifications' | 'Printers' | 'Customers' | 'Expenses' | 'Promotions' | 'Dispatch'
 type WaitEntry = { id: number; queue_number: string; guest_name: string; adults: number; children: number }
 type Feedback = { id: number; overall: number; comments: string | null; created_at: string }
 type StaffData = { orders: StaffOrder[]; products: Product[]; tables: Table[]; requests: ServiceCall[]; registers: RegisterData; queue: WaitEntry[]; feedback: Feedback[] }
-const empty: StaffData = { orders: [], products: [], tables: [], requests: [], registers: { registers: [], sessions: [] }, queue: [], feedback: [] }
+const empty: StaffData = { orders: [], products: [], tables: [], requests: [], registers: { registers: [], sessions: [], reviews: [] }, queue: [], feedback: [] }
 
 const navigation = [
   { page: 'Orders', icon: ClipboardList, permission: 'orders.view' },
@@ -52,6 +54,7 @@ const navigation = [
   { page: 'Expenses', icon: Receipt, permission: 'expenses.manage' },
   { page: 'Promotions', icon: TicketPercent, permission: 'promotions.manage' },
   { page: 'Printers', icon: Printer, permission: 'printers.manage' },
+  { page: 'Dispatch', icon: Truck, permission: 'delivery.manage' },
   { page: 'Purchases', icon: Truck, permission: 'purchases.manage' },
   { page: 'Stock', icon: Package, permission: 'inventory.manage' },
   { page: 'Feedback', icon: MessageSquare, permission: 'feedback.manage' },
@@ -92,7 +95,7 @@ export default function StaffWorkspace() {
 function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
   const { token } = auth
   const currency = auth.restaurant?.currency ?? 'PKR'
-  const allowed = navigation.filter((item) => auth.permissions.includes(item.permission) || (item.page === 'Expenses' && auth.permissions.includes('expenses.approve')))
+  const allowed = navigation.filter((item) => auth.permissions.includes(item.permission) || (item.page === 'Expenses' && auth.permissions.includes('expenses.approve')) || (item.page === 'Registers' && auth.permissions.includes('registers.review')))
   const [page, setPage] = useState<Page>(allowed[0]?.page ?? 'Orders')
   const [data, setData] = useState(empty)
   const [notice, setNotice] = useState('')
@@ -103,8 +106,21 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
   const [tablePins, setTablePins] = useState<Record<number, string>>({})
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<Draft>({})
-  const [posAttempt, setPosAttempt] = useState<{ lines: OrderLine[]; key: string; coupon?: string }>()
+  const [posAttempt, setPosAttempt] = useState<{ lines: OrderLine[]; key: string; coupon?: string; fulfillment?: Fulfillment }>()
   const [coupon, setCoupon] = useState('')
+  const [dispatchOptions, setDispatchOptions] = useState<DeliveryOptions>()
+  const [fulfillment, setFulfillment] = useState<'pos' | 'pickup' | 'delivery'>('pos')
+  const [dispatchName, setDispatchName] = useState('')
+  const [dispatchPhone, setDispatchPhone] = useState('')
+  const [dispatchAddress, setDispatchAddress] = useState('')
+  const [dispatchZone, setDispatchZone] = useState<number>()
+  useEffect(() => {
+    if (page !== 'POS') return
+    const request = new AbortController()
+    void api<DeliveryOptions>('/staff/delivery/options', token, undefined, request.signal)
+      .then(setDispatchOptions).catch((error: unknown) => { if (!request.signal.aborted) setNotice(errorMessage(error)) })
+    return () => request.abort()
+  }, [page, token])
   const [filter, setFilter] = useState('All')
   const can = (permission: string) => auth.permissions.includes(permission)
 
@@ -129,7 +145,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
         has('tables.session') ? api<Table[]>('/staff/tables', token, undefined, signal) : Promise.resolve(empty.tables),
         has('orders.create') ? api<Product[]>('/staff/menu', token, undefined, signal) : Promise.resolve(empty.products),
         has('service.manage') ? api<ServiceCall[]>('/staff/service', token, undefined, signal) : Promise.resolve(empty.requests),
-        has('payments.record') ? api<RegisterData>('/staff/registers', token, undefined, signal) : Promise.resolve(empty.registers),
+        (has('payments.record') || has('registers.review')) ? api<RegisterData>('/staff/registers', token, undefined, signal) : Promise.resolve(empty.registers),
         has('waitlist.manage') ? api<WaitEntry[]>('/staff/waitlist', token, undefined, signal) : Promise.resolve(empty.queue),
         has('feedback.manage') ? api<Feedback[]>('/staff/feedback', token, undefined, signal) : Promise.resolve(empty.feedback),
       ])
@@ -231,13 +247,14 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
         </div>
         <div className="staff-cards">
           {orderList.map((order) => {
+            const isDispatch = order.channel === 'pickup' || order.channel === 'delivery'
             const billable = can('payments.record') && !['cancelled', 'held'].includes(order.status) && page === 'Orders'
             return <article key={order.id} className="staff-order">
               <div className="staff-card-head"><h2>{order.table?.name ?? 'Counter'}</h2><span className={`status-pill ${order.status}`}>{order.status}</span></div>
               <small className="order-number">{order.number} · {order.channel.toUpperCase()}</small>
               <div className="ticket-items">{order.items.filter((item) => page !== 'Kitchen' || !station || String(item.station_id) === station).map((item) => {
                 const next = item.status === 'pending' || item.status === 'accepted' ? 'preparing' :
-                  item.status === 'preparing' ? 'ready' : item.status === 'ready' ? 'served' : undefined
+                  item.status === 'preparing' ? 'ready' : item.status === 'ready' && !isDispatch ? 'served' : undefined
                 return <div className="ticket-item" key={item.id}>
                   <span>{item.qty} × {item.name_snapshot}<small>{item.status}</small>{item.modifiers?.map((modifier) => <small key={modifier.id}>{modifier.name_snapshot}</small>)}</span>
                   {next && page === 'Kitchen' && can(next === 'served' ? 'orders.serve' : 'kitchen.update') &&
@@ -296,12 +313,39 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
             {product && <ItemOptions product={product} choice={line} currency={currency} disabled={!!posAttempt}
               onChange={(change) => setCart((current) => ({ ...current, [line.product_id]: { ...current[line.product_id], ...change(current[line.product_id] ?? {}) } }))} />}
           </div>)}
+          {dispatchOptions?.enabled && <label>Order channel<select aria-label="Order channel" disabled={!!posAttempt} value={fulfillment}
+            onChange={(event) => setFulfillment(event.target.value as 'pos' | 'pickup' | 'delivery')}>
+            <option value="pos">Counter</option><option value="pickup">Pickup</option>
+            {can('delivery.manage') && <option value="delivery">Delivery</option>}
+          </select></label>}
+          {fulfillment !== 'pos' && <label>Order contact name<input maxLength={120} disabled={!!posAttempt} value={dispatchName}
+            onChange={(event) => setDispatchName(event.target.value)} /></label>}
+          {fulfillment === 'delivery' && <>
+            <label>Order contact phone<input maxLength={32} type="tel" disabled={!!posAttempt} value={dispatchPhone} onChange={(event) => setDispatchPhone(event.target.value)} /></label>
+            <label>Delivery address<input maxLength={250} disabled={!!posAttempt} value={dispatchAddress} onChange={(event) => setDispatchAddress(event.target.value)} /></label>
+            <label>Delivery zone<select aria-label="POS delivery zone" disabled={!!posAttempt} value={dispatchZone ?? ''}
+              onChange={(event) => setDispatchZone(Number(event.target.value) || undefined)}>
+              <option value="">Select zone</option>
+              {dispatchOptions?.zones.map((zone) => <option key={zone.id} value={zone.id}>{zone.name} · {money(zone.fee_minor, currency)}</option>)}
+            </select></label>
+          </>}
           <label>Coupon code<input value={coupon} maxLength={32} disabled={!!posAttempt} onChange={(event) => setCoupon(event.target.value)} /></label>
           <h3>Estimated subtotal {money(posTotal, currency)}</h3>
           <button className="primary" disabled={!cartLines.length || busy || stale} onClick={() => void run(async () => {
+            const zone = dispatchOptions?.zones.find((candidate) => candidate.id === dispatchZone)
+            if (!posAttempt && fulfillment !== 'pos' && !dispatchName.trim()) throw new Error('Enter the order contact name.')
+            if (!posAttempt && fulfillment === 'delivery' && (!zone || !dispatchPhone.trim() || !dispatchAddress.trim())) {
+              throw new Error('Enter the delivery zone, phone and address.')
+            }
+            const details: Fulfillment | undefined = fulfillment === 'pos' ? undefined : {
+              channel: fulfillment, name: dispatchName.trim(),
+              ...(fulfillment === 'delivery' && zone ? { phone: dispatchPhone.trim(), address: dispatchAddress.trim(),
+                zone_id: zone.id, expected_fee_minor: zone.fee_minor } : {}),
+            }
             const submission = posAttempt ?? {
               key: crypto.randomUUID(),
               coupon: coupon.trim() || undefined,
+              fulfillment: details,
               lines: cartLines.map(({ product, ...line }) => {
                 if (!product) throw new Error('Remove unavailable dishes before submitting.')
                 return { ...line, expected_unit_price_minor: itemPrice(product, line) }
@@ -309,9 +353,16 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
             }
             setPosAttempt(submission)
             try {
-              const response = await api<{ order: Order }>('/staff/orders', token, { lines: submission.lines, idempotency_key: submission.key, coupon: submission.coupon }, AbortSignal.timeout(8000))
-              setNotice(`Order received · ${response.order.number}`)
+              const response = await api<{ order: Order & { pickup_token?: string } }>('/staff/orders', token, {
+                lines: submission.lines, idempotency_key: submission.key, coupon: submission.coupon, fulfillment: submission.fulfillment,
+              }, AbortSignal.timeout(8000))
+              setNotice(`Order received · ${response.order.number}${response.order.pickup_token ? ` · Pickup code ${response.order.pickup_token}` : ''}`)
               setCart({})
+              setFulfillment('pos')
+              setDispatchName('')
+              setDispatchPhone('')
+              setDispatchAddress('')
+              setDispatchZone(undefined)
               setCoupon('')
               setPosAttempt(undefined)
             } catch (error) {
@@ -420,6 +471,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
       {(['Customers', 'Expenses', 'Promotions'] as const).map((name) => page === name &&
         <CommercialWorkspace key={name} page={name} token={token} currency={currency}
           canDraftExpense={can('expenses.manage')} canDecideExpense={can('expenses.approve')} />)}
+      {page === 'Dispatch' && <DispatchDesk token={token} currency={currency} canConfigure={can('settings.manage')} />}
       {page === 'Printers' && <PrinterPanel token={token} canConfigure={can('settings.manage')} />}
       {page === 'Notifications' && <BranchAlerts token={token} />}
       {page === 'Floor plan' && <FloorPlan token={token} onSaved={refresh} />}
@@ -431,7 +483,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
       {page === 'Purchases' && <PurchasingPanel token={token} currency={currency} />}
       {page === 'Edit menu' && <MenuEditor token={token} currency={currency} onSaved={refresh} />}
       {(page === 'Sales' || page === 'Stock') && <OperationsReport key={page} page={page} token={token} currency={currency} />}
-      {page === 'Registers' && <RegistersPanel data={data.registers} token={token} currency={currency} disabled={busy || stale} run={run} />}
+      {page === 'Registers' && <RegistersPanel data={data.registers} canRecord={can('payments.record')} token={token} currency={currency} disabled={busy || stale} run={run} />}
     </main>
     {invoiceId !== undefined && <InvoicePanel id={invoiceId} token={token} currency={currency} canVerify={can('payments.verify')} canRefund={can('payments.refund')} canPrint={can('printers.manage')}
       restaurant={auth.restaurant?.name ?? 'Restaurant'} onClose={() => setInvoiceId(undefined)} onUpdate={refresh} />}

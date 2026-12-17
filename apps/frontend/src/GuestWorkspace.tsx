@@ -22,6 +22,7 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
   const [diners, setDiners] = useState(5)
   const [budget, setBudget] = useState(7000)
   const [suggestion, setSuggestion] = useState('')
+  const [askingOnline, setAskingOnline] = useState(false)
   const [rating, setRating] = useState('5')
   const [feedback, setFeedback] = useState('')
   const products = (menu?.products ?? []).map((product) => {
@@ -193,7 +194,7 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
                   <label>Guests<input type="number" min="1" max="50" value={diners} onChange={(event) => setDiners(event.target.valueAsNumber || 0)} /></label>
                   <label>Budget ({currency})<input type="number" min="1" value={budget} onChange={(event) => setBudget(event.target.valueAsNumber || 0)} /></label>
                 </div>
-                <button disabled={!canEdit} onClick={() => {
+                <button disabled={!canEdit || askingOnline} onClick={() => {
                   const meal = recommendMeal(products, diners, Math.round(budget * 100))
                   if (!meal) {
                     setSuggestion('No meal meets this guest count and estimated budget.')
@@ -203,6 +204,20 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
                     if (saved) setSuggestion(`Suggested meal added to cart · ${money(meal.cost, currency)} before charges`)
                   })
                 }}>Use suggested meal</button>
+                {menu.restaurant.online_advisor && device && <button disabled={!canEdit || reachable !== true || askingOnline} onClick={() => {
+                  setAskingOnline(true)
+                  setSuggestion('')
+                  const budgetMinor = Math.round(budget * 100)
+                  void workspace.onlineMeal(diners, budgetMinor).catch(() => recommendMeal(products, diners, budgetMinor)).then(async (meal) => {
+                    if (!meal) {
+                      setSuggestion('No meal meets this guest count and estimated budget.')
+                      return
+                    }
+                    if (await workspace.changeDraft(() => meal.draft)) {
+                      setSuggestion(`Suggested meal added to cart · ${money(meal.cost, currency)} before charges`)
+                    }
+                  }).finally(() => setAskingOnline(false))
+                }}>Ask online meal advisor</button>}
                 {suggestion && <p role="status">{suggestion}</p>}
               </section>
             )}

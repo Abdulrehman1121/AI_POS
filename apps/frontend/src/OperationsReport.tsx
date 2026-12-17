@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, errorMessage, money } from './api'
+import { api, downloadCsv, errorMessage, money } from './api'
 
 type SalesReport = {
   date: string
@@ -13,6 +13,7 @@ type SalesReport = {
   recorded_recipe_cost_minor: number
   movements_without_cost: number
   approved_expenses_minor: number
+  online_advisor?: boolean
 }
 
 type Balance = {
@@ -30,6 +31,9 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
   const [balances, setBalances] = useState<Balance[]>()
   const [error, setError] = useState('')
   const [revision, refresh] = useState(0)
+  const [advice, setAdvice] = useState<{ source: 'local' | 'groq'; summary: string }>()
+  const [asking, setAsking] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
     const signal = new AbortController()
@@ -45,6 +49,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
 
   function reload(newDate = date) {
     setError('')
+    setAdvice(undefined)
     setSales(undefined)
     setBalances(undefined)
     setDate(newDate)
@@ -77,16 +82,36 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
     ['Delivery charges', money(sales.delivery_minor, currency)],
   ] : []
 
+  function ask(online: boolean) {
+    setAsking(true)
+    setError('')
+    void api<{ source: 'local' | 'groq'; summary: string }>('/staff/reports/advice', token, { date: sales?.date, online }, AbortSignal.timeout(8000))
+      .then(setAdvice).catch((problem: unknown) => setError(errorMessage(problem))).finally(() => setAsking(false))
+  }
+
+  function exportLedger(day: string) {
+    setExporting(true)
+    setError('')
+    void downloadCsv(`/staff/reports/ledger.csv?date=${encodeURIComponent(day)}`, token, `branch-ledger-${day}.csv`, AbortSignal.timeout(30_000))
+      .catch((problem: unknown) => setError(errorMessage(problem))).finally(() => setExporting(false))
+  }
+
   return <>
     <div className="staff-toolbar report-toolbar">
-      <label>Business date<input type="date" value={date || sales?.date || ''} onChange={(event) => reload(event.target.value)} /></label>
-      <button onClick={() => reload()}>Refresh sales</button>
+      <label>Business date<input type="date" disabled={asking} value={date || sales?.date || ''} onChange={(event) => reload(event.target.value)} /></label>
+      <button disabled={asking} onClick={() => reload()}>Refresh sales</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {!error && !sales && <p role="status">Loading sales report…</p>}
     {sales && <>
       <p>Ledger activity for {sales.date} · {sales.timezone}</p>
       <p>Recorded recipe stock cost {money(sales.recorded_recipe_cost_minor ?? 0, currency)} · {sales.movements_without_cost ?? 0} stock movements without historical cost</p>
+      <div className="staff-actions">
+        <button disabled={exporting} onClick={() => exportLedger(sales.date)}>{exporting ? 'Preparing CSV…' : 'Download ledger CSV'}</button>
+        <button disabled={asking} onClick={() => ask(false)}>Summarize business day</button>
+        {sales.online_advisor && <button disabled={asking} onClick={() => ask(true)}>Ask online business advisor</button>}
+      </div>
+      {advice && <p role="status">{advice.source === 'groq' ? 'Online summary · ' : ''}{advice.summary}</p>}
       <div className="staff-summary">{totals.map(([label, value]) => <div key={label}>
         <span>{label}</span><strong>{value}</strong>
       </div>)}</div>
