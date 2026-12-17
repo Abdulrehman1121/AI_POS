@@ -31,6 +31,7 @@ final class BillingService
         private readonly TableState $tables,
         private readonly InventoryService $inventory,
         private readonly SettingStore $settings,
+        private readonly OrderLoyalty $loyalty,
     ) {}
 
     public function openForOrder(Order $order, ?User $actor = null, ?string $label = null): Invoice
@@ -606,6 +607,7 @@ final class BillingService
                 $this->entry($invoice, $payment->id, null, $account, 'credit', $part, $account);
             }
         }
+        $this->loyalty->reconcile($invoice);
     }
 
     private function postRefund(Refund $refund, Payment $payment, Invoice $invoice): void
@@ -625,6 +627,7 @@ final class BillingService
                 $this->entry($invoice, $payment->id, $refund->id, $account, 'debit', $part, 'Reversal');
             }
         }
+        $this->loyalty->reconcile($invoice);
     }
 
     private function entry(Invoice $invoice, ?int $paymentId, ?int $refundId, string $account, string $direction, int $amount, string $memo): void

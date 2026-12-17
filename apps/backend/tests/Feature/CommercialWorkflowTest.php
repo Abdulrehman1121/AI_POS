@@ -12,6 +12,7 @@ use App\Models\Product;
 use App\Models\User;
 use App\Models\WorkShift;
 use App\Services\InventoryService;
+use App\Services\SettingStore;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -406,6 +407,48 @@ class CommercialWorkflowTest extends TestCase
         $outside = $this->loginFor('owner2@demo.test', 'local-validation-only');
         $this->withToken($outside)->postJson('/api/staff/pos/customer-lookup', ['contact' => 'active@example.test'])->assertNotFound();
         $this->getJson('/api/staff/customers/'.$id.'/history')->assertNotFound();
+    }
+
+    public function test_verified_split_payments_award_points_and_refunds_reverse_them_once(): void
+    {
+        $this->loginOwner();
+        $owner = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $customerId = $this->postJson('/api/staff/customers', [
+            'name' => 'Loyalty counter guest', 'email' => 'loyalty@example.test', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertSuccessful()->json('id');
+        $customer = $this->postJson('/api/staff/pos/customer-lookup', ['contact' => 'loyalty@example.test'])
+            ->assertOk()->json('public_id');
+        $item = Product::query()->where('slug', 'chicken-biryani')->firstOrFail();
+        $order = $this->postJson('/api/staff/orders', [
+            'lines' => [['product_id' => $item->id, 'qty' => 1]], 'idempotency_key' => (string) Str::uuid(),
+            'customer_public_id' => $customer,
+        ])->assertOk()->json('order.id');
+        app(SettingStore::class)->put('loyalty_points_per_100_rupees', 7, $owner->restaurant_id, $owner->branch_id);
+        $invoices = $this->postJson('/api/staff/orders/'.$order.'/split', ['guests' => 2])->assertOk()->json();
+
+        $verified = [];
+        foreach ($invoices as $index => $invoice) {
+            $id = $this->postJson('/api/staff/invoices/'.$invoice['id'].'/pay', [
+                'amount_minor' => $invoice['total_minor'], 'method' => 'raast', 'reference' => 'LOY-'.$index,
+                'idempotency_key' => (string) Str::uuid(),
+            ])->assertOk()->json('id');
+            $this->assertDatabaseCount('loyalty_transactions', $index);
+            $this->postJson('/api/staff/payments/'.$id.'/verify')->assertOk();
+            $this->postJson('/api/staff/payments/'.$id.'/verify')->assertOk();
+            $verified[] = $id;
+        }
+        $this->assertDatabaseCount('loyalty_transactions', 2);
+        $this->assertDatabaseHas('loyalty_accounts', ['customer_id' => $customerId, 'points_balance' => 4]);
+        $adjust = '/api/staff/customers/'.$customerId.'/loyalty';
+        $this->postJson($adjust, ['points' => -4, 'reason' => 'Redeemed', 'idempotency_key' => (string) Str::uuid()])->assertOk();
+        $refund = ['amount_minor' => $invoices[0]['total_minor'], 'reason' => 'Reversed one share', 'idempotency_key' => (string) Str::uuid()];
+        $path = '/api/staff/payments/'.$verified[0].'/refund';
+        $first = $this->postJson($path, $refund)->assertSuccessful()->json('id');
+        $this->postJson($path, $refund)->assertSuccessful()->assertJsonPath('id', $first);
+        $this->assertDatabaseHas('loyalty_transactions', ['reference_id' => $order, 'points' => -2, 'reason' => 'order_refund']);
+        $this->assertDatabaseHas('loyalty_accounts', ['customer_id' => $customerId, 'points_balance' => -2]);
+        $this->postJson($adjust, ['points' => 1, 'reason' => 'Manual credit', 'idempotency_key' => (string) Str::uuid()])
+            ->assertOk()->assertJsonPath('points', -1);
     }
 
     private function loginFor(string $email, string $password): string

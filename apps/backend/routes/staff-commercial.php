@@ -153,9 +153,10 @@ Route::post('/staff/customers/{id}/loyalty', function (Request $request, int $id
 
     return $remember($actor, 'loyalty', $input + ['customer_id' => $customer->id], function () use ($actor, $customer, $input, $audit) {
         Customer::query()->whereKey($customer->id)->lockForUpdate()->firstOrFail();
-        $account = LoyaltyAccount::query()->firstOrCreate(['restaurant_id' => $actor->restaurant_id, 'customer_id' => $customer->id]);
+        $identity = ['restaurant_id' => $actor->restaurant_id, 'customer_id' => $customer->id];
+        $account = LoyaltyAccount::query()->where($identity)->lockForUpdate()->first() ?? LoyaltyAccount::query()->create($identity);
         $balance = (int) $account->points_balance + (int) $input['points'];
-        abort_if($balance < 0 || $balance > 2147483647, 422, 'The new points balance is outside the supported range.');
+        abort_if($input['points'] < 0 && $balance < 0, 422, 'That adjustment exceeds the available points.');
         $entry = LoyaltyTransaction::query()->create([
             'restaurant_id' => $actor->restaurant_id, 'loyalty_account_id' => $account->id,
             'points' => $input['points'], 'reason' => $input['points'] > 0 ? 'manual_credit' : 'manual_debit', 'note' => $input['reason'],

@@ -105,3 +105,5 @@ Managers can schedule, reschedule and cancel future shifts in Attendance using t
 Customers provides a JSON download to staff with both customer-management and backup permissions. The export contains profile and contact details, saved addresses, consent history, loyalty activity and linked order summaries. The audit log records the request.
 
 The same scheduler checks open or accepted guest service requests every minute. Requests that remain overdue after five minutes raise one critical alert for branch managers. Staff can mute optional topics from their own notification panel.
+
+New counter orders linked to a customer snapshot the branch loyalty rate. Verified sales earn points from posted revenue, excluding taxes, service and delivery charges. Refunds recalculate the award and may leave a negative balance if the points were already redeemed.

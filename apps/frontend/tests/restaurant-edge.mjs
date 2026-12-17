@@ -652,9 +652,23 @@ try {
   const discounted = await staff.request.get(base + '/api/staff/orders', { headers })
   const linkedOrder = (await discounted.json()).find((order) => order.coupon_code === coupon && order.discount_minor > 0)
   assert.ok(linkedOrder?.customer_id)
+  const createdInvoice = await staff.request.post(base + `/api/staff/orders/${linkedOrder.id}/invoice`, { headers })
+  assert.equal(createdInvoice.ok(), true, await createdInvoice.text())
+  const rewardInvoice = await createdInvoice.json()
+  const paidForPoints = await staff.request.post(base + `/api/staff/invoices/${rewardInvoice.id}/pay`, {
+    headers, data: { amount_minor: rewardInvoice.total_minor, method: 'raast', reference: `EARN-${Date.now()}`,
+      idempotency_key: crypto.randomUUID() },
+  })
+  assert.equal(paidForPoints.ok(), true, await paidForPoints.text())
+  const awardPayment = await paidForPoints.json()
+  const verifiedForPoints = await staff.request.post(base + `/api/staff/payments/${awardPayment.id}/verify`, { headers })
+  assert.equal(verifiedForPoints.ok(), true, await verifiedForPoints.text())
+
   await terminal.getByRole('button', { name: 'Customers', exact: true }).click()
   await customerCard.getByText('Customer history', { exact: true }).click()
   await customerCard.getByText(new RegExp(linkedOrder.number)).waitFor()
+  await customerCard.getByText(/order award/).waitFor()
+  console.log('PASS verified settlement adds earned points to the customer history')
   console.log('PASS POS links a customer and branch history shows the order')
   await terminal.getByRole('button', { name: 'POS', exact: true }).click()
   console.log('PASS customer consent and loyalty, expense approval and a branch coupon through counter checkout')

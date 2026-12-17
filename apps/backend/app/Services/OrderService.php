@@ -153,6 +153,8 @@ final class OrderService
                     'dining_table_id' => $session?->dining_table_id,
                     'table_session_id' => $session?->id,
                     'customer_id' => $customerId,
+                    'loyalty_rate' => $customerId === null ? null : max(0, min(65535,
+                        (int) $this->settings->get('loyalty_points_per_100_rupees', $restaurantId, $branchId))),
                     'session_device_id' => $deviceId,
                     'guest_count' => (int) ($input['guest_count'] ?? $session?->guest_count ?? 1),
                     'note' => isset($input['note']) ? mb_substr((string) $input['note'], 0, 500) : null,
