@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\ServiceEscalation;
 use App\Services\StockExpiryService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -14,3 +15,9 @@ Artisan::command('inventory:expiry-alerts', function (StockExpiryService $expiry
 })->purpose('Notify branch staff about expiring or expired stock that remains on hand');
 
 Schedule::command('inventory:expiry-alerts')->hourly()->withoutOverlapping();
+
+Artisan::command('service:escalate', function (ServiceEscalation $service) {
+    $this->info($service->scan().' overdue service requests escalated.');
+})->purpose('Escalate overdue open service requests to branch managers');
+
+Schedule::command('service:escalate')->everyMinute()->withoutOverlapping();

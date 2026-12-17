@@ -284,6 +284,17 @@ try {
   await latestAlert.getByRole('button', { name: 'Acknowledge for branch' }).click()
   await latestAlert.getByText('Acknowledged for branch', { exact: true }).waitFor()
   console.log('PASS kitchen station filter and branch notification acknowledgement')
+  await terminal.getByText('Notification preferences', { exact: true }).click()
+  const serviceNotices = terminal.getByRole('checkbox', { name: 'New service requests', exact: true })
+  await serviceNotices.uncheck()
+  await terminal.getByRole('button', { name: 'Save notification preferences', exact: true }).click()
+  await terminal.getByText('Notification preferences saved.', { exact: true }).waitFor()
+  await latestAlert.waitFor({ state: 'hidden' })
+  await serviceNotices.check()
+  await terminal.getByRole('button', { name: 'Save notification preferences', exact: true }).click()
+  await latestAlert.getByText('Acknowledged for branch', { exact: true }).waitFor()
+  console.log('PASS personal alert preferences hide and restore existing branch alerts')
+
   await terminal.getByRole('button', { name: 'Service', exact: true }).click()
   const bill = terminal.locator('article').filter({
     has: terminal.getByRole('heading', { name: 'bill', exact: true }),

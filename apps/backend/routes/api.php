@@ -980,8 +980,30 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     require __DIR__.'/staff-attendance.php';
     require __DIR__.'/staff-shifts.php';
 
-    Route::get('/staff/notifications', fn (Request $request) => $branchAlerts($request)->latest('id')->limit(50)
-        ->get(['id', 'title', 'body', 'severity', 'created_at', 'acknowledged_at']));
+    Route::get('/staff/notifications/preferences', function (Request $request) use ($staff) {
+        $user = $staff($request, 'dashboard.view');
+
+        return ['topics' => NotificationService::OPTIONAL_TOPICS, 'muted' => $user->muted_notice_types ?? []];
+    });
+    Route::post('/staff/notifications/preferences', function (Request $request) use ($staff) {
+        $user = $staff($request, 'dashboard.view');
+        $data = $request->validate([
+            'muted' => 'present|array|list|max:'.count(NotificationService::OPTIONAL_TOPICS),
+            'muted.*' => 'required|string|distinct|in:'.implode(',', array_keys(NotificationService::OPTIONAL_TOPICS)),
+        ]);
+        $user->forceFill(['muted_notice_types' => $data['muted']])->save();
+
+        return response()->noContent();
+    });
+    Route::get('/staff/notifications', function (Request $request) use ($branchAlerts) {
+        $alerts = $branchAlerts($request);
+        $muted = $request->user()->muted_notice_types ?? [];
+        if ($muted !== []) {
+            $alerts->where(fn ($query) => $query->where('severity', 'critical')->orWhereNotIn('type', $muted));
+        }
+
+        return $alerts->latest('id')->limit(50)->get(['id', 'title', 'body', 'severity', 'created_at', 'acknowledged_at']);
+    });
     Route::post('/staff/notifications/{id}/acknowledge', function (Request $request, int $id) use ($branchAlerts) {
         $alert = $branchAlerts($request)->findOrFail($id);
         $branchAlerts($request)->whereKey($alert->id)->whereNull('acknowledged_at')->update(['acknowledged_at' => now()]);

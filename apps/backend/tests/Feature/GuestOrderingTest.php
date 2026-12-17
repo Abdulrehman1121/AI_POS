@@ -9,6 +9,7 @@ use App\Models\InventoryMovement;
 use App\Models\KitchenStation;
 use App\Models\Product;
 use App\Models\ProductBranchPrice;
+use App\Models\ServiceRequest;
 use App\Models\StockBatch;
 use App\Models\TableSession;
 use App\Models\User;
@@ -348,6 +349,39 @@ class GuestOrderingTest extends TestCase
         ]))->assertNoContent();
         $this->postJson($route, $transfer)->assertNoContent();
         $this->assertDatabaseHas('table_sessions', ['id' => $opened['session_id'], 'dining_table_id' => $this->table->id]);
+    }
+
+    public function test_overdue_service_requests_escalate_once_and_preferences_are_personal(): void
+    {
+        $guest = $this->joinTable();
+        $bill = $this->withToken($guest)->postJson('/api/guest/service', ['type' => 'bill'])->assertCreated()->json('id');
+        $water = $this->postJson('/api/guest/service', ['type' => 'water'])->assertCreated()->json('id');
+        $owner = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])
+            ->assertOk()->json('token');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($owner)->postJson('/api/staff/service/'.$water.'/complete')->assertNoContent();
+        $this->artisan('service:escalate')->assertSuccessful();
+        $this->assertDatabaseMissing('activity_notifications', ['type' => 'service.overdue']);
+        $this->travel(6)->minutes();
+        $this->artisan('service:escalate')->assertSuccessful();
+        $this->artisan('service:escalate')->assertSuccessful();
+        $this->assertDatabaseCount('activity_notifications', 3);
+        $this->assertDatabaseHas('activity_notifications', ['type' => 'service.overdue', 'branch_id' => $this->table->branch_id]);
+        $this->assertNotNull(ServiceRequest::query()->findOrFail($bill)->escalated_at);
+
+        $path = '/api/staff/notifications';
+        $this->postJson($path.'/preferences', ['muted' => ['service.overdue']])->assertUnprocessable();
+        $this->postJson($path.'/preferences', ['muted' => ['service.requested']])->assertNoContent();
+        $this->getJson($path)->assertOk()->assertJsonCount(1)->assertJsonPath('0.title', 'Bill request overdue');
+        $this->postJson('/api/staff/team', [
+            'name' => 'Waiter test', 'email' => 'service@example.test', 'password' => 'long-service-password', 'role' => 'waiter',
+        ])->assertSuccessful();
+        $this->app['auth']->forgetGuards();
+        $waiter = $this->postJson('/api/login', ['email' => 'service@example.test', 'password' => 'long-service-password'])
+            ->assertOk()->json('token');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($waiter)->getJson($path.'/preferences')->assertOk()->assertJsonPath('muted', []);
+        $this->getJson($path)->assertOk()->assertJsonCount(2)->assertJsonMissing(['title' => 'Bill request overdue']);
     }
 
     public function test_pin_attempts_persist_across_requests_and_lock_the_session(): void

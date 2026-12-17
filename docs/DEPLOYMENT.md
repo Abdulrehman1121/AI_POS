@@ -103,3 +103,5 @@ In Orders, a staff member with cancellation and inventory permissions can cancel
 Managers can schedule, reschedule and cancel future shifts in Attendance using the restaurant’s time zone. Employees see their upcoming shifts there. Recorded clock times remain available in the attendance history.
 
 Customers provides a JSON download to staff with both customer-management and backup permissions. The export contains profile and contact details, saved addresses, consent history, loyalty activity and linked order summaries. The audit log records the request.
+
+The same scheduler checks open or accepted guest service requests every minute. Requests that remain overdue after five minutes raise one critical alert for branch managers. Staff can mute optional topics from their own notification panel.

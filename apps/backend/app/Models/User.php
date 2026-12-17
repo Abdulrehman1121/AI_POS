@@ -24,7 +24,7 @@ class User extends Authenticatable
     ];
 
     protected $hidden = [
-        'password', 'remember_token', 'pin_hash', 'two_factor_secret', 'recovery_codes',
+        'muted_notice_types', 'password', 'remember_token', 'pin_hash', 'two_factor_secret', 'recovery_codes',
     ];
 
     protected function casts(): array
@@ -33,6 +33,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
+            'muted_notice_types' => 'array',
             'locked_until' => 'datetime',
             'last_login_at' => 'datetime',
             'two_factor_confirmed_at' => 'datetime',
