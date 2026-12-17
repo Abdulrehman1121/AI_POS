@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Models\DiningTable;
 use App\Models\InventoryMovement;
+use App\Models\KitchenStation;
 use App\Models\Product;
 use App\Models\ProductBranchPrice;
 use App\Models\StockBatch;
@@ -118,6 +119,32 @@ class GuestOrderingTest extends TestCase
         $this->assertSame(-(int) $deduction->cost_minor, (int) $restoration->cost_minor);
         $this->assertDatabaseHas('inventory_balances', ['location_id' => $lot->location_id, 'quantity_base' => 100200]);
         $this->assertDatabaseHas('audit_logs', ['action' => 'order.stock_restored', 'subject_id' => $order['items'][0]['id']]);
+    }
+
+    public function test_kitchen_timing_preserves_first_start_and_final_readiness(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-19 22:10:00', 'Asia/Karachi'));
+        $staff = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])
+            ->assertOk()->json('token');
+        $this->withToken($staff);
+        $order = $this->postJson('/api/staff/orders', [
+            'idempotency_key' => (string) Str::uuid(), 'lines' => [['product_id' => $this->product->id, 'qty' => 1]],
+        ])->assertOk()->json('order');
+        $path = '/api/staff/orders/'.$order['id'].'/transition';
+        $this->travel(2)->minutes();
+        $this->postJson($path, ['status' => 'preparing'])->assertOk();
+        $this->travel(4)->minutes();
+        $this->postJson($path, ['status' => 'ready'])->assertOk();
+        $this->travel(1)->minute();
+        $this->postJson($path, ['status' => 'preparing'])->assertOk();
+        $this->travel(2)->minutes();
+        $this->postJson($path, ['status' => 'ready'])->assertOk();
+        $this->getJson('/api/staff/reports/kitchen?date=2026-12-19')->assertOk()
+            ->assertJsonPath('stations.0.completed', 1)->assertJsonPath('stations.0.started_samples', 1)
+            ->assertJsonPath('stations.0.average_queue_seconds', 120)->assertJsonPath('stations.0.average_turnaround_seconds', 540);
+        $this->getJson('/api/staff/reports/kitchen?date=2026-12-20')->assertOk()->assertJsonPath('stations.0.tickets', 0);
+        $outside = KitchenStation::query()->where('restaurant_id', '!=', $this->table->restaurant_id)->firstOrFail();
+        $this->getJson('/api/staff/reports/kitchen?station_id='.$outside->id)->assertNotFound();
     }
 
     public function test_branch_menu_edit_and_customized_order_share_the_same_price(): void

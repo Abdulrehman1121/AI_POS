@@ -269,6 +269,15 @@ try {
 
   await page.getByRole('button', { name: 'Request bill' }).click()
   await page.getByText('Request received', { exact: true }).waitFor()
+  await terminal.getByText('Kitchen timing', { exact: true }).click()
+  const timing = terminal.getByRole('table', { name: 'Kitchen station timing' })
+  await timing.getByRole('rowheader', { name: 'Grill line', exact: true }).waitFor()
+  const kitchenReport = await staff.request.get(base + '/api/staff/reports/kitchen', { headers })
+  assert.equal(kitchenReport.ok(), true, await kitchenReport.text())
+  assert.ok((await kitchenReport.json()).stations.some((row) => row.station === 'Grill line'
+    && row.started_samples > 0 && row.ready_samples > 0))
+  console.log('PASS kitchen reports show recorded preparation and turnaround by station')
+
   await terminal.getByRole('button', { name: 'Notifications', exact: true }).click()
   const alerts = terminal.locator('article').filter({ hasText: `Bill requested · ${table.name}` })
   const latestAlert = alerts.first()

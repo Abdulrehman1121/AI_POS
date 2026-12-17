@@ -39,12 +39,16 @@
 
 - Authorized staff can download a customer’s recorded profile, addresses, consent, loyalty and linked order summaries as JSON. The request is audited.
 
+## Completed since 1269662
+
+- Kitchen timing reports show per-station ticket counts and recorded wait and turnaround averages by business date.
+
 ## Remaining work
 
 1. Add fiscal settlement and hardware reconciliation. Expand register handover testing and validate fiscal treatment in the intended deployment. Validate on a physical LAN with iOS and Android.
 2. Complete accounting-grade profit reports and reconcile legacy deductions that lack lot records.
 3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, tenant-wide data exports, and retention controls.
-4. Add table merge, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
+4. Add table merge, printer hardware and cash drawers, and per-user notification preferences and escalation.
 5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.
 6. Extend optional archival beyond order summaries to operation events and reconciliation, with edge ownership and explicit conflict handling. Validate duplicate recovery during physical WAN flaps.
 7. Validate real fiscal requirements, reconcile trial payments and physical receipts, run performance and accessibility checks, and repeat deployment restoration on representative hardware.

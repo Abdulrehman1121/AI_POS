@@ -1,3 +1,4 @@
+import KitchenTiming from './KitchenTiming'
 import AttendancePanel from './AttendancePanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, BarChart3, Bell, BellRing, CalendarClock, ChefHat, Contact, ClipboardList, LayoutGrid, LogOut, MessageSquare, Map, Monitor, Package, Printer, Receipt, Shield, TicketPercent, Truck, Users, Utensils, Wallet } from 'lucide-react'
@@ -248,6 +249,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
             <option>All</option><option>Active</option><option>Complete</option>
           </select>}
         </div>
+        {page === 'Kitchen' && can('kitchen.view') && <KitchenTiming token={token} station={station} />}
         <div className="staff-cards">
           {orderList.map((order) => {
             const isDispatch = order.channel === 'pickup' || order.channel === 'delivery'

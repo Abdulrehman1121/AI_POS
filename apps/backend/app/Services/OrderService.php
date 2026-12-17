@@ -367,13 +367,24 @@ final class OrderService
         foreach ($tickets as $ticket) {
             $ids = KitchenTicketItem::query()->where('kitchen_ticket_id', $ticket->id)->pluck('order_item_id');
             $statuses = OrderItem::withoutGlobalScopes()->whereIn('id', $ids)->pluck('status');
+            $active = $statuses->reject(fn ($status) => $status === 'cancelled');
+            $previous = $ticket->status;
             $ticket->status = match (true) {
-                $statuses->every(fn ($status) => $status === 'cancelled') => 'cancelled',
-                $statuses->every(fn ($status) => in_array($status, ['served', 'cancelled'], true)) => 'served',
-                $statuses->contains('preparing') => 'preparing',
-                $statuses->contains('ready') => 'ready',
+                $active->isEmpty() => 'cancelled',
+                $active->every(fn ($status) => $status === 'served') => 'served',
+                $active->every(fn ($status) => in_array($status, ['ready', 'served'], true)) => 'ready',
+                $active->contains(fn ($status) => in_array($status, ['preparing', 'ready', 'served'], true)) => 'preparing',
                 default => 'new',
             };
+            if ($ticket->status === 'preparing' && $previous === 'new') {
+                $ticket->started_at ??= now();
+            }
+            if ($ticket->status === 'ready' && $previous !== 'ready') {
+                $ticket->ready_at = now();
+            }
+            if (! in_array($ticket->status, ['ready', 'served'], true)) {
+                $ticket->ready_at = null;
+            }
             $ticket->save();
         }
     }

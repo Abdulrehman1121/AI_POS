@@ -614,6 +614,8 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return Carbon::parse($day ?? 'today', $timezone)->startOfDay();
     };
+    require __DIR__.'/staff-kitchen-report.php';
+
     $salesFigures = function (User $user, ?string $day = null) use ($scope, $businessDay): array {
         $date = $businessDay($user, $day);
         $from = $date->copy()->setTimezone(config('app.timezone'));
