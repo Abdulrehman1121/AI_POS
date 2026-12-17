@@ -250,12 +250,12 @@ final class PricingService
         $from = $from ? (string) $from : null;
         $until = $until ? (string) $until : null;
         if ($from && $until && $from > $until) {
-            return $current >= $from || $current <= $until;
+            return $current >= $from || $current < $until;
         }
         if ($from && $current < $from) {
             return false;
         }
-        if ($until && $current > $until) {
+        if ($until && $current >= $until) {
             return false;
         }
 

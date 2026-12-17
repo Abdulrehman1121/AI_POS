@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 import { api, errorMessage, money } from './api'
 import MenuModifiers, { type ModifierGroup } from './MenuModifiers'
 
-type Category = { id: number; name: string; service_role: string; is_active: boolean }
+type Category = {
+  id: number; name: string; service_role: string; is_active: boolean
+  available_from: string | null; available_until: string | null
+}
 type Variation = { id: number; name: string; price_delta_minor: number; is_active: boolean | number; is_default: boolean | number }
 const roles = [['main', 'Main course'], ['combo', 'Combo'], ['side', 'Side'], ['drink', 'Drink'], ['dessert', 'Dessert'], ['other', 'Other']]
 const minor = (amount: FormDataEntryValue | null) => Math.round(Number(amount) * 100)
@@ -65,6 +68,7 @@ export default function MenuEditor({ token, currency, onSaved }: {
         void saveCatalog(async () => {
           const saved = await api<{ id: number }>(`/staff/menu-categories${category ? `/${category.id}` : ''}`, token, {
             name: form.get('name'), service_role: form.get('role'), is_active: form.get('active') === 'on',
+            available_from: form.get('available_from') || null, available_until: form.get('available_until') || null,
           }, AbortSignal.timeout(8000))
           setCategories(await api<Category[]>('/staff/menu-categories', token))
           setCategorySelection(saved.id)
@@ -75,6 +79,11 @@ export default function MenuEditor({ token, currency, onSaved }: {
           {roles.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
         <label>Show category on the menu<input name="active" type="checkbox" defaultChecked={category?.is_active ?? true} /></label>
+        <fieldset>
+          <legend>Daily menu hours in restaurant time</legend>
+          <label>Available from<input type="time" name="available_from" defaultValue={category?.available_from?.slice(0, 5)} /></label>
+          <label>Available until<input type="time" name="available_until" defaultValue={category?.available_until?.slice(0, 5)} /></label>
+        </fieldset>
         <button disabled={busy}>Save category</button>
       </form>
     </details>

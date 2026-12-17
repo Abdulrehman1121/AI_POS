@@ -93,6 +93,23 @@ try {
   assert.equal(listedDish.variations[0].name, 'Family')
   assert.equal(listedDish.price_minor, 55000)
   assert.equal(listedDish.modifier_groups[0].options[0].price_delta_minor, 5000)
+  const menuTime = (hours) => new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(Date.now() + hours * 3_600_000)
+  await terminal.getByLabel('Available from', { exact: true }).fill(menuTime(2))
+  await terminal.getByLabel('Available until', { exact: true }).fill(menuTime(4))
+  await terminal.getByRole('button', { name: 'Save category', exact: true }).click()
+  await terminal.getByText('Category saved.', { exact: true }).waitFor()
+  const scheduledMenu = await staff.request.get(base + '/api/menu/' + table.public_id)
+  assert.ok(!(await scheduledMenu.json()).products.some(({ name }) => name === catalogDish))
+  await terminal.getByLabel('Available from', { exact: true }).fill('')
+  await terminal.getByLabel('Available until', { exact: true }).fill('')
+  await terminal.getByRole('button', { name: 'Save category', exact: true }).click()
+  await terminal.getByText('Category saved.', { exact: true }).waitFor()
+  const openMenu = await staff.request.get(base + '/api/menu/' + table.public_id)
+  assert.ok((await openMenu.json()).products.some(({ name }) => name === catalogDish))
+  console.log('PASS staff menu schedules hide dishes outside the restaurant’s service hours')
+
   await terminal.getByLabel('Default variation', { exact: true }).uncheck()
   await terminal.getByLabel('Available to order', { exact: true }).uncheck()
   await terminal.getByRole('button', { name: 'Save variation', exact: true }).click()

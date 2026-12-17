@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\InventoryService;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -150,6 +151,34 @@ class GuestOrderingTest extends TestCase
         ])->assertUnprocessable();
         $this->withToken($staff)->postJson('/api/staff/menu-categories/'.$category, array_replace($categoryData, ['is_active' => false]))->assertOk();
         $this->getJson('/api/menu/'.$this->table->public_id)->assertOk()->assertJsonMissing(['id' => $dish]);
+    }
+
+    public function test_overnight_menu_hours_control_the_menu_and_stale_checkout(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-17 22:59:00', 'Asia/Karachi'));
+        $guest = $this->joinTable();
+        $staff = $this->postJson('/api/login', [
+            'email' => 'owner1@demo.test', 'password' => 'local-validation-only',
+        ])->assertOk()->json('token');
+        $id = $this->product->category_id;
+        $name = $this->product->category->name;
+        $this->withToken($staff)->postJson('/api/staff/menu-categories/'.$id, [
+            'name' => $name, 'service_role' => 'main', 'is_active' => true,
+            'available_from' => '23:00', 'available_until' => '01:00',
+        ])->assertOk();
+        $menu = '/api/menu/'.$this->table->public_id;
+        $listed = fn ($response) => collect($response->assertOk()->json('products'))->contains('id', $this->product->id);
+        $this->assertFalse($listed($this->getJson($menu)));
+        $this->travel(1)->minute();
+        $this->assertTrue($listed($this->getJson($menu)));
+        $this->travel(119)->minutes();
+        $this->assertTrue($listed($this->getJson($menu)));
+        $this->travel(1)->minute();
+        $this->assertFalse($listed($this->getJson($menu)));
+        $this->withToken($guest)->postJson('/api/guest/orders', [
+            'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['product_id' => $this->product->id, 'qty' => 1]],
+        ])->assertUnprocessable()->assertJsonPath('message', 'Chicken Karahi is not on the menu at this time.');
     }
 
     public function test_online_advisor_accepts_only_budgeted_current_menu_choices(): void

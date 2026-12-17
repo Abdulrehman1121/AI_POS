@@ -13,7 +13,7 @@ Route::get('/staff/menu-categories', function (Request $request) use ($staff) {
     $user = $staff($request, 'menu.manage');
 
     return MenuCategory::query()->where('restaurant_id', $user->restaurant_id)->orderBy('name')
-        ->get(['id', 'name', 'service_role', 'is_active']);
+        ->get(['id', 'name', 'service_role', 'is_active', 'available_from', 'available_until']);
 });
 
 Route::post('/staff/menu-categories/{id?}', function (Request $request, AuditLogger $audit, ?int $id = null) use ($staff) {
@@ -21,7 +21,14 @@ Route::post('/staff/menu-categories/{id?}', function (Request $request, AuditLog
     $data = $request->validate([
         'name' => 'required|string|max:120', 'service_role' => 'required|in:main,combo,side,drink,dessert,other',
         'is_active' => 'required|boolean',
+        'available_from' => 'sometimes|nullable|date_format:H:i',
+        'available_until' => 'sometimes|nullable|date_format:H:i',
     ]);
+    foreach (['available_from', 'available_until'] as $field) {
+        if (isset($data[$field])) {
+            $data[$field] .= ':00';
+        }
+    }
 
     return DB::transaction(function () use ($user, $data, $id, $audit) {
         Restaurant::query()->whereKey($user->restaurant_id)->lockForUpdate()->firstOrFail();
@@ -29,10 +36,15 @@ Route::post('/staff/menu-categories/{id?}', function (Request $request, AuditLog
         $categories = MenuCategory::query()->where('restaurant_id', $user->restaurant_id);
         $matchingName = (clone $categories)->whereRaw('LOWER(name) = LOWER(?)', [$data['name']]);
         if ($id === null) {
+            abort_if(isset($data['available_from']) && $data['available_from'] === ($data['available_until'] ?? null),
+                422, 'Opening and closing times must differ.');
             abort_if($matchingName->exists() || (clone $categories)->where('slug', $slug)->exists(), 409, 'A category already uses this name.');
             $category = MenuCategory::query()->create($data + ['restaurant_id' => $user->restaurant_id, 'slug' => $slug]);
         } else {
             $category = $categories->findOrFail($id);
+            $schedule = array_replace($category->only(['available_from', 'available_until']), $data);
+            abort_if($schedule['available_from'] !== null && $schedule['available_from'] === $schedule['available_until'],
+                422, 'Opening and closing times must differ.');
             abort_if($matchingName->where('id', '!=', $id)->exists(), 409, 'A category already uses this name.');
             $category->update($data);
         }
