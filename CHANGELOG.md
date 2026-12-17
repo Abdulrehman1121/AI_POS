@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.7-dev
+
+- Added kitchen timing reports, personal notification preferences and scheduled escalation for overdue service requests.
+- Added customer lookup at POS, branch customer history, and automatic loyalty awards and refund reversals.
+- Added audited restaurant-wide data exports and verified concurrent cash drawer handovers.
+
 ## 0.9.6-dev
 
 - Added partial supplier receipts and finance-approved payments tied to received stock.

@@ -392,14 +392,19 @@ final class BillingService
     public function openRegister(int $restaurantId, int $branchId, int $registerId, User $user, int $opening): CashSession
     {
         return DB::transaction(function () use ($restaurantId, $branchId, $registerId, $user, $opening) {
-            User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
-            if (CashSession::withoutGlobalScopes()->where('branch_id', $branchId)->where('user_id', $user->id)->where('status', 'open')->exists()) {
-                throw new DomainException('Close your active cash register before opening another.', 409);
+            $operator = User::query()->whereKey($user->id)->lockForUpdate()->firstOrFail();
+            if (! $operator->is_active || (int) $operator->branch_id !== $branchId || (int) $operator->restaurant_id !== $restaurantId) {
+                throw new DomainException('Staff access or branch assignment changed.', 403);
             }
             $register = CashRegister::withoutGlobalScopes()->whereKey($registerId)->where('restaurant_id', $restaurantId)
                 ->where('branch_id', $branchId)->where('is_active', true)->lockForUpdate()->first();
             if (! $register) {
                 throw new DomainException('Cash register was not found.', 404);
+            }
+
+            // Take the first consistent read after both locks so competing openings see the committed shift.
+            if (CashSession::withoutGlobalScopes()->where('branch_id', $branchId)->where('user_id', $user->id)->where('status', 'open')->exists()) {
+                throw new DomainException('Close your active cash register before opening another.', 409);
             }
             $open = CashSession::withoutGlobalScopes()->where('cash_register_id', $register->id)->where('status', 'open')->exists();
             if ($open) {
@@ -415,7 +420,7 @@ final class BillingService
                 'opening_minor' => $opening,
                 'opened_at' => now(),
             ]);
-        });
+        }, 3);
     }
 
     public function closeRegister(CashSession $session, int $actual, ?string $notes = null): CashSession

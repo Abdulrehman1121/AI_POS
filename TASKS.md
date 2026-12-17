@@ -39,7 +39,7 @@
 
 - Authorized staff can download a customer’s recorded profile, addresses, consent, loyalty and linked order summaries as JSON. The request is audited.
 
-## Completed since 1269662
+## Completed in 0.9.7-dev since 1269662
 
 - Kitchen timing reports show per-station ticket counts and recorded wait and turnaround averages by business date.
 
@@ -51,9 +51,11 @@
 
 - Finance administrators can stream an audited, tenant-wide operational JSON export across the restaurant’s branches.
 
+- Competing register opens serialize by drawer and staff account. Multi-worker testing verifies exclusive ownership and a balanced handover to a second cashier.
+
 ## Remaining work
 
-1. Add fiscal settlement and hardware reconciliation. Expand register handover testing and validate fiscal treatment in the intended deployment. Validate on a physical LAN with iOS and Android.
+1. Add fiscal settlement and hardware reconciliation. Validate fiscal treatment in the intended deployment. Validate on a physical LAN with iOS and Android.
 2. Complete accounting-grade profit reports and reconcile legacy deductions that lack lot records.
 3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI and retention controls.
 4. Add table merge, printer hardware and cash drawers.

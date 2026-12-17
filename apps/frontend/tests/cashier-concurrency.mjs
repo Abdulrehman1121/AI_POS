@@ -6,14 +6,14 @@ const password = process.env.RESTAURANT_DEMO_PASSWORD
 if (!origin || !password) throw new Error('Set TRIFOLD_TEST_URL and RESTAURANT_DEMO_PASSWORD for a disposable multi-worker edge.')
 
 let bearer
-async function request(path, payload, valid = [200, 201]) {
+async function request(path, payload, valid = [200, 201], authorization = bearer) {
   const response = await fetch(new URL(`/api${path}`, origin), {
     method: payload ? 'POST' : 'GET',
     body: payload ? JSON.stringify(payload) : undefined,
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(authorization ? { Authorization: `Bearer ${authorization}` } : {}),
     },
     signal: AbortSignal.timeout(20_000),
   })
@@ -22,6 +22,32 @@ async function request(path, payload, valid = [200, 201]) {
 }
 
 bearer = (await request('/login', { email: 'owner1@demo.test', password })).data.token
+if (process.env.TRIFOLD_TEST_REGISTER_HANDOVER === '1') {
+  const { registers, sessions } = (await request('/staff/registers')).data
+  assert.ok(registers.length && !sessions.some((session) => session.status === 'open'), 'Start with a fresh demo drawer')
+  const registerPath = `/staff/registers/${registers[0].id}/open`
+  const password = `fixture-${randomUUID()}`
+  const tokens = []
+  for (const label of ['First', 'Second']) {
+    const email = `handover-${randomUUID()}@demo.test`
+    await request('/staff/team', { name: `${label} test cashier`, email, password, role: 'cashier' })
+    tokens.push((await request('/login', { email, password })).data.token)
+  }
+  const opening = { opening_minor: 2000 }
+  const race = await Promise.all(tokens.map((token) => request(registerPath, opening, [201, 409], token)))
+  assert.deepEqual(race.map(({ status }) => status).sort(), [201, 409])
+  const winner = race.findIndex(({ status }) => status === 201)
+  const other = 1 - winner
+  const winningSession = race[winner].data
+  const closePath = `/staff/register-sessions/${winningSession.id}/close`
+  await request(closePath, { actual_minor: 2000 }, [404], tokens[other])
+  assert.equal((await request(closePath, { actual_minor: 2000 }, [200], tokens[winner])).data.variance_minor, 0)
+  const reopened = (await request(registerPath, { opening_minor: 2500 }, [201], tokens[other])).data
+  assert.notEqual(reopened.id, winningSession.id)
+  assert.equal((await request(`/staff/register-sessions/${reopened.id}/close`, { actual_minor: 2500 }, [200], tokens[other])).data.variance_minor, 0)
+  console.log('PASS concurrent drawer opens allow one cashier and the next cashier can take over after an exact close')
+}
+
 const menu = (await request('/staff/menu')).data
 const product = menu.find((item) => item.name === 'Chicken Biryani')
 assert.ok(product)

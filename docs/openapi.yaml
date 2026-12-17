@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Trifold Restaurant OS Edge API
-  version: 0.9.6-dev
+  version: 0.9.7-dev
   description: Guest ordering and cashier settlement. See API.md for the operational route index.
 servers:
   - url: /api
