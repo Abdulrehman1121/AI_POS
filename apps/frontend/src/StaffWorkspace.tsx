@@ -252,6 +252,9 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
           {orderList.map((order) => {
             const isDispatch = order.channel === 'pickup' || order.channel === 'delivery'
             const billable = can('payments.record') && !['cancelled', 'held'].includes(order.status) && page === 'Orders'
+            const canReturnStock = page === 'Orders' && order.status === 'preparing' && !order.invoices.length
+              && can('orders.cancel') && can('inventory.manage')
+              && order.items.every((item) => ['pending', 'accepted', 'preparing', 'cancelled'].includes(item.status))
             return <article key={order.id} className="staff-order">
               <div className="staff-card-head"><h2>{order.table?.name ?? 'Counter'}</h2><span className={`status-pill ${order.status}`}>{order.status}</span></div>
               <small className="order-number">{order.number} · {order.channel.toUpperCase()}</small>
@@ -271,6 +274,20 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
                 </div>
               })}</div>
               {page === 'Orders' && <div className="staff-order-total"><span>Order total</span><strong>{money(order.total_minor, currency)}</strong></div>}
+              {canReturnStock && <details><summary>Cancel order and return unused stock</summary>
+                <form onSubmit={(event) => {
+                  event.preventDefault()
+                  const reason = new FormData(event.currentTarget).get('reason')
+                  void run(async () => {
+                    await api(`/staff/orders/${order.id}/transition`, token, {
+                      status: 'cancelled', restore_reason: reason,
+                    }, AbortSignal.timeout(8000))
+                  }, 'Order cancelled and unused stock returned.')
+                }}>
+                  <label>Reason for stock return<input name="reason" maxLength={250} required /></label>
+                  <button disabled={busy || stale}>Confirm cancellation and stock return</button>
+                </form>
+              </details>}
               {billable && <div className="staff-actions">
                 {order.invoices.map((invoice) => <button key={invoice.id} onClick={() => setInvoiceId(invoice.id)}>{invoice.party_label} · {invoice.status}</button>)}
                 {can('payments.refund') && order.invoices.some((invoice) => invoice.status === 'open') &&

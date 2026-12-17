@@ -50,18 +50,9 @@ final class InventoryService
             return;
         }
 
+        ksort($needs, SORT_NUMERIC);
         foreach ($needs as $ingredientId => $qty) {
-            $this->move(
-                restaurantId: (int) $item->restaurant_id,
-                branchId: (int) $order->branch_id,
-                locationId: (int) $location->id,
-                ingredientId: (int) $ingredientId,
-                quantity: -1 * (int) $qty,
-                kind: 'consumption',
-                dedupe: 'consume:'.$item->id.':'.$ingredientId,
-                referenceType: 'order_item',
-                referenceId: (int) $item->id,
-            );
+            $this->deductStock($item, $location, (int) $ingredientId, (int) $qty);
         }
 
         $item->deducted_at = now();
@@ -74,24 +65,39 @@ final class InventoryService
             return;
         }
 
-        $order = $item->order()->withoutGlobalScopes()->first();
-        $location = $order ? $this->defaultLocation((int) $order->branch_id) : null;
-        if (! $order || ! $location) {
-            return;
-        }
+        $deductions = InventoryMovement::query()->where('restaurant_id', $item->restaurant_id)
+            ->where('kind', 'consumption')->where('reference_type', 'order_item')->where('reference_id', $item->id)
+            ->orderBy('location_id')->orderBy('ingredient_id')->get();
+        foreach ($deductions as $deduction) {
+            $key = 'restore:'.$item->id.':'.$deduction->ingredient_id;
+            $balance = $this->lockBalance((int) $deduction->restaurant_id, (int) $deduction->location_id, (int) $deduction->ingredient_id);
+            if (InventoryMovement::query()->where('dedupe_key', $key)->exists()) {
+                continue;
+            }
+            if ($deduction->lot_allocations === null) {
+                throw new DomainException('This earlier deduction has no lot record. Use an audited stock adjustment to restore it.', 409);
+            }
 
-        foreach ($this->requirements($item) as $ingredientId => $qty) {
-            $this->move(
-                restaurantId: (int) $item->restaurant_id,
-                branchId: (int) $order->branch_id,
-                locationId: (int) $location->id,
-                ingredientId: (int) $ingredientId,
-                quantity: (int) $qty,
-                kind: 'restoration',
-                dedupe: 'restore:'.$item->id.':'.$ingredientId,
-                referenceType: 'order_item',
-                referenceId: (int) $item->id,
-            );
+            $batches = StockBatch::query()->where('restaurant_id', $deduction->restaurant_id)
+                ->where('location_id', $deduction->location_id)->where('ingredient_id', $deduction->ingredient_id)
+                ->whereIn('id', array_keys($deduction->lot_allocations))->orderBy('id')->lockForUpdate()->get();
+            if ($batches->count() !== count($deduction->lot_allocations)) {
+                throw new DomainException('An original stock lot is unavailable. Use an audited stock adjustment.', 409);
+            }
+            foreach ($batches as $batch) {
+                $batch->increment('quantity_remaining', (int) $deduction->lot_allocations[$batch->id]);
+                $this->expiry->observe($batch);
+            }
+
+            $quantity = -(int) $deduction->quantity_base;
+            $balance->increment('quantity_base', $quantity);
+            InventoryMovement::query()->create([
+                'restaurant_id' => $deduction->restaurant_id, 'branch_id' => $deduction->branch_id,
+                'location_id' => $deduction->location_id, 'ingredient_id' => $deduction->ingredient_id,
+                'quantity_base' => $quantity, 'kind' => 'restoration', 'reference_type' => 'order_item',
+                'reference_id' => $item->id, 'dedupe_key' => $key, 'lot_allocations' => $deduction->lot_allocations,
+                'cost_minor' => $deduction->cost_minor === null ? null : -(int) $deduction->cost_minor,
+            ]);
         }
 
         $item->deducted_at = null;
@@ -255,77 +261,51 @@ final class InventoryService
         return $needs;
     }
 
-    private function move(int $restaurantId, int $branchId, int $locationId, int $ingredientId, int $quantity, string $kind, string $dedupe, string $referenceType, int $referenceId): void
+    private function deductStock(OrderItem $item, InventoryLocation $location, int $ingredientId, int $quantity): void
     {
+        $restaurantId = (int) $item->restaurant_id;
+        $branchId = (int) $location->branch_id;
+        $locationId = (int) $location->id;
         $balance = $this->lockBalance($restaurantId, $locationId, $ingredientId);
-        if (InventoryMovement::withoutGlobalScopes()->where('dedupe_key', $dedupe)->exists()) {
+        $key = 'consume:'.$item->id.':'.$ingredientId;
+        if (InventoryMovement::query()->where('dedupe_key', $key)->exists()) {
             return;
         }
 
-        $allowNegative = (bool) $this->settings->get('inventory_allow_negative', $restaurantId, $branchId);
-        $cost = null;
-        if ($quantity < 0) {
-            $cost = 0;
-            $left = abs($quantity);
-            $timezone = Restaurant::query()->whereKey($restaurantId)->value('timezone') ?: 'UTC';
-            $today = now($timezone)->toDateString();
-            $batches = StockBatch::withoutGlobalScopes()
-                ->where('location_id', $locationId)
-                ->where('ingredient_id', $ingredientId)
-                ->where('quantity_remaining', '>', 0)
-                ->where(fn ($query) => $query->whereNull('expires_on')->orWhere('expires_on', '>=', $today))
-                ->orderByRaw('CASE WHEN expires_on IS NULL THEN 1 ELSE 0 END')
-                ->orderBy('expires_on')
-                ->orderBy('id')
-                ->lockForUpdate()
-                ->get();
-            foreach ($batches as $batch) {
-                if ($left <= 0) {
-                    break;
-                }
-                $take = min($left, (int) $batch->quantity_remaining);
-                $cost += $take * (int) $batch->unit_cost_minor;
-                $batch->quantity_remaining = (int) $batch->quantity_remaining - $take;
-                $batch->save();
-                $left -= $take;
+        $cost = 0;
+        $left = $quantity;
+        $allocations = [];
+        $timezone = Restaurant::query()->whereKey($restaurantId)->value('timezone') ?: 'UTC';
+        $today = now($timezone)->toDateString();
+        $batches = StockBatch::query()->where('restaurant_id', $restaurantId)
+            ->where('location_id', $locationId)->where('ingredient_id', $ingredientId)
+            ->where('quantity_remaining', '>', 0)
+            ->where(fn ($query) => $query->whereNull('expires_on')->orWhere('expires_on', '>=', $today))
+            ->orderByRaw('CASE WHEN expires_on IS NULL THEN 1 ELSE 0 END')
+            ->orderBy('expires_on')->orderBy('id')->lockForUpdate()->get();
+        foreach ($batches as $batch) {
+            if ($left <= 0) {
+                break;
             }
-            if ($left > 0) {
-                if (! $allowNegative) {
-                    throw new DomainException('Not enough stock to prepare this dish.');
-                }
-                $cost = null;
+            $take = min($left, (int) $batch->quantity_remaining);
+            $cost += $take * (int) $batch->unit_cost_minor;
+            $allocations[$batch->id] = $take;
+            $batch->decrement('quantity_remaining', $take);
+            $left -= $take;
+        }
+        if ($left > 0) {
+            if (! $this->settings->get('inventory_allow_negative', $restaurantId, $branchId)) {
+                throw new DomainException('Not enough stock to prepare this dish.');
             }
-        } elseif ($quantity > 0) {
-            $batch = StockBatch::withoutGlobalScopes()
-                ->where('location_id', $locationId)
-                ->where('ingredient_id', $ingredientId)
-                ->orderByDesc('id')
-                ->lockForUpdate()
-                ->first();
-            if ($batch) {
-                $batch->quantity_remaining = (int) $batch->quantity_remaining + $quantity;
-                $batch->save();
-            }
+            $cost = null;
         }
 
-        if ($kind === 'restoration' && $referenceType === 'order_item') {
-            $consumptionCost = InventoryMovement::withoutGlobalScopes()->where('dedupe_key', 'consume:'.$referenceId.':'.$ingredientId)->value('cost_minor');
-            $cost = $consumptionCost === null ? null : -(int) $consumptionCost;
-        }
-
-        $balance->quantity_base = (int) $balance->quantity_base + $quantity;
-        $balance->save();
-        InventoryMovement::withoutGlobalScopes()->create([
-            'restaurant_id' => $restaurantId,
-            'branch_id' => $branchId,
-            'location_id' => $locationId,
-            'ingredient_id' => $ingredientId,
-            'quantity_base' => $quantity,
-            'kind' => $kind,
-            'reference_type' => $referenceType,
-            'reference_id' => $referenceId,
-            'dedupe_key' => $dedupe,
-            'cost_minor' => $cost,
+        $balance->decrement('quantity_base', $quantity);
+        InventoryMovement::query()->create([
+            'restaurant_id' => $restaurantId, 'branch_id' => $branchId,
+            'location_id' => $locationId, 'ingredient_id' => $ingredientId,
+            'quantity_base' => -$quantity, 'kind' => 'consumption', 'reference_type' => 'order_item',
+            'reference_id' => $item->id, 'dedupe_key' => $key, 'cost_minor' => $cost, 'lot_allocations' => $allocations,
         ]);
         $this->alertIfLow($restaurantId, $branchId, $ingredientId, $locationId);
     }

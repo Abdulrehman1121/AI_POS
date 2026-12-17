@@ -241,12 +241,15 @@ final class OrderService
     }
 
     /** @param  list<int>  $itemIds */
-    public function transition(Order $order, string $to, array $itemIds = [], ?User $actor = null, bool $restoreStock = false): Order
+    public function transition(Order $order, string $to, array $itemIds = [], ?User $actor = null, bool $restoreStock = false, ?string $restoreReason = null): Order
     {
-        return DB::transaction(function () use ($order, $to, $itemIds, $actor, $restoreStock) {
+        return DB::transaction(function () use ($order, $to, $itemIds, $actor, $restoreStock, $restoreReason) {
             $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             if ($locked->status === 'completed') {
                 throw new DomainException('A completed order cannot change status. Use a refund.');
+            }
+            if ($restoreReason !== null && $locked->invoices()->where('status', '!=', 'void')->exists()) {
+                throw new DomainException('Resolve the invoice before cancelling this order with a stock return.');
             }
             $items = OrderItem::withoutGlobalScopes()->where('order_id', $locked->id)->lockForUpdate()->get();
             if ($itemIds !== []) {
@@ -265,6 +268,8 @@ final class OrderService
                 if ($to === 'cancelled') {
                     if ($item->deducted_at && $restoreStock) {
                         $this->inventory->restoreOrderItem($item);
+                        $this->audit->log((int) $locked->restaurant_id, $actor?->id, 'order.stock_restored', 'order_item', (int) $item->id,
+                            ['reason' => $restoreReason]);
                     } elseif ($item->deducted_at) {
                         $this->inventory->acknowledgeWaste($item);
                     }

@@ -411,6 +411,24 @@ try {
   await expiryAlert.getByRole('button', { name: 'Acknowledge for branch', exact: true }).click()
   await expiryAlert.getByText('Acknowledged for branch', { exact: true }).waitFor()
   console.log('PASS approaching stock expiry raises a branch notification')
+  const stockReturn = await staff.request.post(base + '/api/staff/orders', {
+    headers, data: { idempotency_key: crypto.randomUUID(), lines: [{ product_id: orders[0].items.find((item) =>
+      item.name_snapshot.startsWith('Chicken Karahi')).product_id, qty: 1 }] },
+  })
+  assert.equal(stockReturn.ok(), true, await stockReturn.text())
+  const returnOrder = (await stockReturn.json()).order
+  const returnTransition = base + `/api/staff/orders/${returnOrder.id}/transition`
+  const preparing = await staff.request.post(returnTransition, { headers, data: { status: 'preparing' } })
+  assert.equal(preparing.ok(), true, await preparing.text())
+  await terminal.getByRole('button', { name: 'Orders', exact: true }).click()
+  const returnCard = terminal.locator('article').filter({ hasText: returnOrder.number })
+  await returnCard.getByText('Cancel order and return unused stock', { exact: true }).click()
+  await returnCard.getByLabel('Reason for stock return', { exact: true }).fill('Unused stock returned to the original lots')
+  await returnCard.getByRole('button', { name: 'Confirm cancellation and stock return', exact: true }).click()
+  await returnCard.getByText('cancelled', { exact: true }).first().waitFor()
+  const restored = await staff.request.get(base + `/api/staff/inventory/balances/${chicken.id}/lots`, { headers })
+  assert.equal((await restored.json()).lots.find((lot) => lot.id === Number(newLotId)).quantity_remaining, 4)
+  console.log('PASS cancelling an unbilled order restores its unused stock to the original lots')
 
   await page.getByLabel('Comments').fill('Browser test feedback')
   await page.getByRole('button', { name: 'Send feedback' }).click()

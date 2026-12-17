@@ -384,7 +384,11 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         return $result;
     });
     Route::post('/staff/orders/{id}/transition', function (Request $r, $id) use ($staff, $scope) {
-        $v = $r->validate(['status' => 'required|in:accepted,preparing,ready,served,cancelled', 'item_ids' => 'sometimes|array', 'item_ids.*' => 'integer']);
+        $v = $r->validate([
+            'status' => 'required|in:accepted,preparing,ready,served,cancelled',
+            'item_ids' => 'sometimes|array', 'item_ids.*' => 'integer',
+            'restore_reason' => 'sometimes|required|string|max:250|prohibited_unless:status,cancelled',
+        ]);
         $u = $staff($r, match ($v['status']) {
             'served' => 'orders.serve','cancelled' => 'orders.cancel',default => 'kitchen.update'
         });
@@ -392,7 +396,14 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         $order = $scope(Order::class, $u)->findOrFail($id);
         abort_if($v['status'] === 'served' && in_array($order->channel, ['pickup', 'delivery'], true), 422, 'Confirm this handover in Dispatch.');
 
-        return app(OrderService::class)->transition($order, $v['status'], $v['item_ids'] ?? [], $u);
+        $restoring = isset($v['restore_reason']);
+        if ($restoring) {
+            $staff($r, 'inventory.manage');
+            abort_if(! empty($v['item_ids']), 422, 'Cancel the full order to return unused stock.');
+        }
+
+        return app(OrderService::class)->transition($order, $v['status'], $v['item_ids'] ?? [], $u,
+            restoreStock: $restoring, restoreReason: $v['restore_reason'] ?? null);
     });
     Route::post('/staff/orders/{id}/invoice', function (Request $r, $id) use ($staff, $scope) {
         $u = $staff($r, 'payments.record');

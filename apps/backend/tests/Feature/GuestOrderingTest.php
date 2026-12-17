@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\DiningTable;
+use App\Models\InventoryMovement;
 use App\Models\Product;
 use App\Models\ProductBranchPrice;
 use App\Models\StockBatch;
@@ -85,6 +86,38 @@ class GuestOrderingTest extends TestCase
         $this->assertDatabaseHas('stock_batches', ['id' => $expired->id, 'quantity_remaining' => 1000]);
         $this->assertDatabaseHas('inventory_movements', ['kind' => 'consumption', 'quantity_base' => -1200, 'cost_minor' => 96000]);
         $this->assertDatabaseCount('inventory_movements', 3);
+    }
+
+    public function test_cancelling_with_a_stock_return_reverses_the_original_lots_once(): void
+    {
+        $staff = $this->postJson('/api/login', [
+            'email' => 'owner1@demo.test', 'password' => 'local-validation-only',
+        ])->assertOk()->json('token');
+        $original = StockBatch::query()->where('restaurant_id', $this->table->restaurant_id)->firstOrFail();
+        $lot = app(InventoryService::class)->receive(
+            $original->restaurant_id, $this->table->branch_id, $original->location_id, $original->ingredient_id,
+            200, 125, now('Asia/Karachi')->addDay()->toDateString(), 'purchase',
+        );
+        $order = $this->withToken($staff)->postJson('/api/staff/orders', [
+            'idempotency_key' => (string) Str::uuid(), 'lines' => [['product_id' => $this->product->id, 'qty' => 1]],
+        ])->assertOk()->json('order');
+        $route = '/api/staff/orders/'.$order['id'].'/transition';
+        $this->postJson($route, ['status' => 'preparing'])->assertOk();
+        $deduction = InventoryMovement::query()->where('kind', 'consumption')->firstOrFail();
+        $this->assertSame([$lot->id => 200, $original->id => 400], $deduction->lot_allocations);
+        $this->assertSame(0, $lot->refresh()->quantity_remaining);
+        $this->assertSame(99600, $original->refresh()->quantity_remaining);
+
+        $cancel = ['status' => 'cancelled', 'restore_reason' => 'Unopened stock returned to cold storage'];
+        $this->postJson($route, $cancel)->assertOk()->assertJsonPath('status', 'cancelled');
+        $this->postJson($route, $cancel)->assertOk();
+        $this->assertSame(200, $lot->refresh()->quantity_remaining);
+        $this->assertSame(100000, $original->refresh()->quantity_remaining);
+        $restoration = InventoryMovement::query()->where('kind', 'restoration')->sole();
+        $this->assertSame($deduction->lot_allocations, $restoration->lot_allocations);
+        $this->assertSame(-(int) $deduction->cost_minor, (int) $restoration->cost_minor);
+        $this->assertDatabaseHas('inventory_balances', ['location_id' => $lot->location_id, 'quantity_base' => 100200]);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'order.stock_restored', 'subject_id' => $order['items'][0]['id']]);
     }
 
     public function test_branch_menu_edit_and_customized_order_share_the_same_price(): void

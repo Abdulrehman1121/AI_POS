@@ -5,7 +5,7 @@
 - Added partial supplier receipts and finance-approved payments tied to received stock.
 - Added daily and overnight menu hours, shared modifier groups and option retirement.
 - Added attendance clocks and manager review, table transfers that preserve guest sessions, and floor-plan dragging.
-- Added deduplicated branch alerts for expiring and expired stock lots.
+- Added branch expiry alerts and exact lot restoration for eligible order cancellations.
 
 ## 0.9.5-dev
 

@@ -91,3 +91,8 @@ Use Registers to record cash added or removed with a reason and to close a shift
 ### Stock expiry alerts
 
 Lots expiring within three restaurant-local calendar days raise a branch alert. Run the scheduled scan to surface later changes as time passes. On Docker Compose, start it with `docker compose --profile scheduler up -d scheduler`. On a native installation, run Laravel’s `php artisan schedule:run` every minute. To scan immediately, run `php artisan inventory:expiry-alerts` on the edge. Each lot can raise one approaching-expiry alert and one expired alert while stock remains in the lot.
+
+
+### Returning unused stock
+
+In Orders, a staff member with cancellation and inventory permissions can cancel an unbilled order in preparation and return its unused ingredients to their original lots. Record the reason in the return form. Lot balances and the original recorded cost reverse together. A deduction made before lot allocation was recorded requires a separate audited stock adjustment.

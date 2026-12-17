@@ -41,10 +41,12 @@
 
 - Stock lots raise a branch alert as expiry approaches and again once expired. The scheduled scan deduplicates each phase.
 
+- Unused stock from eligible order cancellations returns to the original lots at their recorded cost. Older deductions without lot records require an audited adjustment.
+
 ## Remaining work
 
 1. Add fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
-2. Complete lot restoration and accounting-grade profit reports.
+2. Complete accounting-grade profit reports and reconcile legacy deductions that lack lot records.
 3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff shift scheduling, tenant and customer data exports, and retention controls.
 4. Add table merge, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
 5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.
