@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\CashRegister;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\SettingStore;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
@@ -103,5 +105,63 @@ class CashierSettlementTest extends TestCase
         $this->postJson('/api/staff/register-sessions/'.$session.'/close', [
             'actual_minor' => 100000 + $shares[0]['total_minor'] - 1,
         ])->assertOk()->assertJsonPath('variance_minor', 0);
+    }
+
+    public function test_branch_tax_configurations_preserve_split_totals_and_isolate_the_drawer_and_ledger(): void
+    {
+        putenv('RESTAURANT_DEMO_PASSWORD=local-validation-only');
+        $this->seed(RestaurantDemoSeeder::class);
+        $first = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $branch = Branch::query()->create([
+            'restaurant_id' => $first->restaurant_id, 'name' => 'Tax test branch', 'code' => 'TAX',
+            'public_id' => (string) Str::uuid(),
+        ]);
+        $second = User::query()->create([
+            'name' => 'Second branch manager', 'email' => 'manager@example.test', 'password' => 'local-validation-only',
+            'restaurant_id' => $first->restaurant_id, 'branch_id' => $branch->id, 'role_id' => $first->role_id,
+        ]);
+        $registers = [
+            CashRegister::query()->where('branch_id', $first->branch_id)->firstOrFail(),
+            CashRegister::query()->create(['restaurant_id' => $first->restaurant_id, 'branch_id' => $branch->id, 'name' => 'Second drawer']),
+        ];
+        $product = Product::query()->where('restaurant_id', $first->restaurant_id)->where('slug', 'chicken-biryani')->firstOrFail();
+        foreach ([
+            [$first, ['sales_tax_bps' => 1300, 'secondary_tax_bps' => 450, 'service_charge_bps' => 750, 'prices_include_tax' => false, 'tax_on_service' => false],
+                ['tax_minor' => 9625, 'service_minor' => 4125, 'total_minor' => 68750, 'net_sales_minor' => 55000]],
+            [$second, ['sales_tax_bps' => 1000, 'secondary_tax_bps' => 250, 'service_charge_bps' => 500, 'prices_include_tax' => true, 'tax_on_service' => true],
+                ['tax_minor' => 6455, 'service_minor' => 2750, 'total_minor' => 58094, 'net_sales_minor' => 48889]],
+        ] as $index => [$employee, $settings, $expected]) {
+            foreach ($settings as $key => $value) {
+                app(SettingStore::class)->put($key, $value, $first->restaurant_id, $employee->branch_id);
+            }
+            $this->app['auth']->forgetGuards();
+            $token = $this->postJson('/api/login', ['email' => $employee->email, 'password' => 'local-validation-only'])->assertOk()->json('token');
+            $this->app['auth']->forgetGuards();
+            $this->withToken($token)->postJson('/api/staff/registers/'.$registers[1 - $index]->id.'/open', ['opening_minor' => 1000])
+                ->assertNotFound();
+            $shift = $this->postJson('/api/staff/registers/'.$registers[$index]->id.'/open', ['opening_minor' => 1000])
+                ->assertCreated()->json('id');
+            $order = $this->postJson('/api/staff/orders', [
+                'idempotency_key' => (string) Str::uuid(), 'lines' => [['product_id' => $product->id, 'qty' => 1]],
+            ])->assertOk()->assertJsonPath('order.total_minor', $expected['total_minor'])
+                ->assertJsonPath('order.tax_minor', $expected['tax_minor'])->json('order.id');
+            $shares = $this->postJson('/api/staff/orders/'.$order.'/split', ['guests' => 3])->assertOk()->json();
+            foreach (['tax_minor', 'service_minor', 'total_minor'] as $column) {
+                $this->assertSame($expected[$column], array_sum(array_column($shares, $column)));
+            }
+            foreach ($shares as $share) {
+                $this->postJson('/api/staff/invoices/'.$share['id'].'/pay', [
+                    'method' => 'cash', 'amount_minor' => $share['total_minor'], 'tendered_minor' => $share['total_minor'],
+                    'idempotency_key' => (string) Str::uuid(),
+                ])->assertOk();
+            }
+            $this->getJson('/api/staff/reports/sales')->assertOk()
+                ->assertJsonPath('net_sales_minor', $expected['net_sales_minor'])
+                ->assertJsonPath('verified_payments_minor', $expected['total_minor'])
+                ->assertJsonPath('tax_minor', $expected['tax_minor'])
+                ->assertJsonPath('service_minor', $expected['service_minor']);
+            $this->postJson('/api/staff/register-sessions/'.$shift.'/close', ['actual_minor' => 1000 + $expected['total_minor']])
+                ->assertOk()->assertJsonPath('variance_minor', 0);
+        }
     }
 }

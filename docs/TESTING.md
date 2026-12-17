@@ -32,3 +32,6 @@ TRIFOLD_TEST_URL=http://localhost:13000 RESTAURANT_DEMO_PASSWORD='your-demo-pass
 The suite sends concurrent duplicate order and split requests and races cash payment submissions. For rollback verification in a disposable database, create a temporary `BEFORE INSERT` trigger on `ledger_entries` that raises SQLSTATE 45000. Set `TRIFOLD_EXPECT_LEDGER_FAILURE=1` for the same suite, verify the invoice is open with no payment and that cash movements are unchanged, then remove the trigger.
 
 The browser scenario verifies catalog category, variation and modifier updates, the pickup handover code, drawer adjustment and approval using separate branch accounts, and the downloaded branch ledger CSV. PHP tests exercise delivery repricing and contact visibility, CSV date and tenant boundaries, and the online advisors with simulated Groq replies and outages.
+
+
+The browser scenario transfers a table while its guest browser has a queued order. It then verifies the new table label and a single order at the destination, before continuing through kitchen and settlement. It also verifies split supplier receipts, payments against the received value, attendance, expiry alerts and exact return of unused stock. PHPUnit covers distinct tax and service-charge rules across branches and checks each branch’s ledger and register totals.
