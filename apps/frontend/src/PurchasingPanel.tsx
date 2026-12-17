@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError, errorMessage, money } from './api'
 
 type Named = { id: number; name: string }
-type Purchase = { id: number; number: string; supplier_id: number; status: string; total_minor: number }
+type PurchaseItem = { id: number; ingredient_id: number; quantity_base: number; received_quantity: number }
+type Purchase = { id: number; number: string; supplier_id: number; status: string; total_minor: number; items: PurchaseItem[] }
+type ReceiptRequest = { location_id: number; expires_on: string | null; idempotency_key: string; lines: Pick<Line, 'ingredient_id' | 'quantity_base'>[] }
 type Purchases = { orders: Purchase[]; suppliers: Named[]; ingredients: Named[]; locations: Named[] }
 type Line = { ingredient_id: number; quantity_base: number; unit_cost_minor: number }
 type Submission = { supplier_id: number; lines: Line[]; idempotency_key: string }
@@ -99,27 +101,62 @@ export default function PurchasingPanel({ token, currency }: { token: string; cu
     </form>
     <div className="staff-cards">{data?.orders.map((order) => <article key={order.id}>
       <h2>{order.number}</h2>
-      <p>{data.suppliers.find((supplier) => supplier.id === order.supplier_id)?.name ?? 'Supplier'} · {money(order.total_minor, currency)} · {order.status}</p>
+      <p>{data.suppliers.find((supplier) => supplier.id === order.supplier_id)?.name ?? 'Supplier'} · {money(order.total_minor, currency)} · {order.status.replaceAll('_', ' ')}</p>
       {order.status === 'draft' && <button disabled={busy} onClick={() => void update(async () => {
         await api(`/staff/purchases/${order.id}/approve`, token, {}, AbortSignal.timeout(8000))
       }, 'Purchase approved.')}>Approve purchase</button>}
-      {order.status === 'approved' && <form onSubmit={(event) => {
-        event.preventDefault()
-        const fields = new FormData(event.currentTarget)
-        void update(async () => {
-          await api(`/staff/purchases/${order.id}/receive`, token, {
-            location_id: Number(fields.get('location_id')),
-            expires_on: fields.get('expires_on') || null,
-          }, AbortSignal.timeout(8000))
-        }, 'Stock received.')
-      }}>
-        <label>Receive into<select aria-label="Stock location" name="location_id" required>
-          <option value="">Select stock location</option>
-          {data.locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
-        </select></label>
-        <label>Batch expiry date<input name="expires_on" type="date" /></label>
-        <button className="primary" disabled={busy}>Receive purchase</button>
-      </form>}
+      {['approved', 'partially_received'].includes(order.status) && <ReceivePurchase
+        order={order} locations={data.locations} ingredients={data.ingredients} token={token} busy={busy} update={update} />}
     </article>)}</div>
   </section>
+}
+
+function ReceivePurchase({ order, locations, ingredients, token, busy, update }: {
+  order: Purchase; locations: Named[]; ingredients: Named[]; token: string; busy: boolean
+  update: (task: () => Promise<void>, message: string) => Promise<void>
+}) {
+  const [pending, setPending] = useState<ReceiptRequest>()
+  const outstanding = order.items.filter((item) => Number(item.received_quantity) < item.quantity_base)
+  return <form onSubmit={(event) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const request = pending ?? {
+      location_id: Number(fields.get('location_id')),
+      expires_on: String(fields.get('expires_on')) || null,
+      idempotency_key: crypto.randomUUID(),
+      lines: outstanding.map((item) => ({
+        ingredient_id: item.ingredient_id, quantity_base: Number(fields.get(`receive-${item.id}`)),
+      })).filter((item) => item.quantity_base > 0),
+    }
+    setPending(request)
+    void update(async () => {
+      try {
+        if (!request.lines.length) throw new ApiError(422, 'Enter a quantity for at least one ingredient.')
+        await api(`/staff/purchases/${order.id}/receive`, token, request, AbortSignal.timeout(8000))
+        setPending(undefined)
+        form.reset()
+      } catch (error) {
+        if (error instanceof ApiError && [401, 403, 404, 409, 422].includes(error.status)) setPending(undefined)
+        throw error
+      }
+    }, 'Stock received.')
+  }}>
+    <fieldset disabled={busy || !!pending}>
+      <legend>Incoming stock</legend>
+      <label>Receive into<select aria-label="Stock location" name="location_id" required>
+        <option value="">Select stock location</option>
+        {locations.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+      </select></label>
+      <label>Batch expiry date<input name="expires_on" type="date" /></label>
+      {outstanding.map((item) => {
+        const remaining = item.quantity_base - Number(item.received_quantity)
+        return <label key={`${item.id}-${remaining}`}>
+          Receive {ingredients.find(({ id }) => id === item.ingredient_id)?.name ?? `ingredient ${item.ingredient_id}`} ({remaining} remaining)
+          <input name={`receive-${item.id}`} type="number" min={0} max={remaining} step={1} defaultValue={remaining} />
+        </label>
+      })}
+    </fieldset>
+    <button className="primary" disabled={busy}>{pending ? 'Retry same receipt' : 'Receive purchase'}</button>
+  </form>
 }

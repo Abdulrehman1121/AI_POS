@@ -736,7 +736,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         $user = $staff($request, 'purchases.manage');
 
         return [
-            'orders' => $scope(PurchaseOrder::class, $user)->latest('id')->limit(100)->get(),
+            'orders' => $scope(PurchaseOrder::class, $user)->with(['items' => fn ($query) => $query->withReceivedQuantity()])->latest('id')->limit(100)->get(),
             'suppliers' => Supplier::query()->where('restaurant_id', $user->restaurant_id)->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'ingredients' => Ingredient::query()->where('restaurant_id', $user->restaurant_id)->orderBy('name')->get(['id', 'name']),
             'locations' => $scope(InventoryLocation::class, $user)->orderBy('name')->get(['id', 'name']),
@@ -767,9 +767,15 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     });
     Route::post('/staff/purchases/{id}/receive', function (Request $request, int $id, PurchasingService $purchasing) use ($staff, $scope) {
         $user = $staff($request, 'purchases.manage');
-        $data = $request->validate(['location_id' => 'required|integer|min:1', 'expires_on' => 'nullable|date_format:Y-m-d']);
+        $data = $request->validate([
+            'location_id' => 'required|integer|min:1', 'expires_on' => 'nullable|date_format:Y-m-d',
+            'idempotency_key' => 'required_with:lines|uuid',
+            'lines' => 'sometimes|required|array|list|min:1|max:30', 'lines.*' => 'array:ingredient_id,quantity_base',
+            'lines.*.ingredient_id' => 'required|integer|min:1|distinct',
+            'lines.*.quantity_base' => 'required|integer|min:1|max:1000000',
+        ]);
 
-        return $purchasing->receive($scope(PurchaseOrder::class, $user)->findOrFail($id), $user, (int) $data['location_id'], $data['expires_on'] ?? null);
+        return $purchasing->receive($scope(PurchaseOrder::class, $user)->findOrFail($id), $user, $data);
     });
     Route::get('/staff/feedback', function (Request $request) use ($staff, $scope) {
         return $scope(FeedbackEntry::class, $staff($request, 'feedback.manage'))

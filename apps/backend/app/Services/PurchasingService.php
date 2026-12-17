@@ -76,7 +76,7 @@ final class PurchasingService
             if ($locked->status === 'draft') {
                 $locked->update(['status' => 'approved', 'approved_at' => now()]);
                 $this->audit->log((int) $locked->restaurant_id, $user->id, 'purchase.approved', 'purchase_order', (int) $locked->id);
-            } elseif (! in_array($locked->status, ['approved', 'received'], true)) {
+            } elseif (! in_array($locked->status, ['approved', 'partially_received', 'received'], true)) {
                 throw new DomainException('This purchase cannot be approved.');
             }
 
@@ -84,45 +84,69 @@ final class PurchasingService
         }, 3);
     }
 
-    public function receive(PurchaseOrder $order, User $user, int $locationId, ?string $expiresOn): GoodsReceipt
+    /** @param array{location_id: int, expires_on?: ?string, idempotency_key?: string, lines?: list<array{ingredient_id: int, quantity_base: int}>} $input */
+    public function receive(PurchaseOrder $order, User $user, array $input): GoodsReceipt
     {
-        return DB::transaction(function () use ($order, $user, $locationId, $expiresOn) {
+        $locationId = (int) $input['location_id'];
+        $expiresOn = $input['expires_on'] ?? null;
+        $key = isset($input['idempotency_key']) ? strtolower($input['idempotency_key']) : null;
+        $requested = isset($input['lines']) ? array_map('intval', array_column($input['lines'], 'quantity_base', 'ingredient_id')) : null;
+        if ($requested !== null) {
+            ksort($requested, SORT_NUMERIC);
+        }
+        $hash = hash('sha256', json_encode([$locationId, $expiresOn, $requested], JSON_THROW_ON_ERROR));
+
+        return DB::transaction(function () use ($order, $user, $locationId, $expiresOn, $key, $requested, $hash) {
             $locked = PurchaseOrder::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $existing = GoodsReceipt::query()->where('purchase_order_id', $locked->id)->first();
+            $receipts = $locked->receipts();
+            $existing = $key === null ? $receipts->whereNull('request_key')->first() : $receipts->where('request_key', $key)->first();
             if ($existing) {
-                $firstLine = GoodsReceiptItem::query()->where('goods_receipt_id', $existing->id)->firstOrFail();
-                if ((int) $existing->location_id !== $locationId || $firstLine->expires_on !== $expiresOn) {
-                    throw new DomainException('This purchase was already received with different receipt details.', 409);
+                $matches = $existing->request_hash === null
+                    ? (int) $existing->location_id === $locationId && GoodsReceiptItem::query()->where('goods_receipt_id', $existing->id)->value('expires_on') === $expiresOn
+                    : hash_equals($existing->request_hash, $hash);
+                if (! $matches) {
+                    throw new DomainException('This receipt was already submitted with different details.', 409);
                 }
 
                 return $existing;
             }
-            if ($locked->status !== 'approved') {
-                throw new DomainException('Approve the purchase before receiving it.');
+            if (! in_array($locked->status, ['approved', 'partially_received'], true)) {
+                throw new DomainException('Only purchases with outstanding approved quantities may receive stock.');
             }
-            InventoryLocation::query()->where('restaurant_id', $locked->restaurant_id)->where('branch_id', $locked->branch_id)->findOrFail($locationId);
-            $receipt = GoodsReceipt::query()->create([
-                'restaurant_id' => $locked->restaurant_id,
-                'branch_id' => $locked->branch_id,
-                'purchase_order_id' => $locked->id,
-                'location_id' => $locationId,
-                'number' => $this->number((int) $locked->branch_id, 'goods_receipt', 'GR'),
-                'received_by' => $user->id,
-                'received_at' => now(),
+            InventoryLocation::query()->where('restaurant_id', $locked->restaurant_id)
+                ->where('branch_id', $locked->branch_id)->findOrFail($locationId);
+
+            $lines = $locked->items()->withReceivedQuantity()->orderBy('ingredient_id')->get();
+            $outstanding = $lines->mapWithKeys(fn ($line) => [$line->ingredient_id => max(0, $line->quantity_base - $line->received_quantity)])->all();
+            $quantities = $requested ?? array_filter($outstanding);
+            if ($quantities === []) {
+                throw new DomainException('The purchase has no outstanding quantities.');
+            }
+            foreach ($quantities as $ingredientId => $quantity) {
+                if ($quantity > ($outstanding[$ingredientId] ?? 0)) {
+                    throw new DomainException('A receipt quantity exceeds the outstanding amount on this purchase.');
+                }
+            }
+
+            $receipt = $locked->receipts()->create([
+                'restaurant_id' => $locked->restaurant_id, 'branch_id' => $locked->branch_id,
+                'location_id' => $locationId, 'number' => $this->number((int) $locked->branch_id, 'goods_receipt', 'GR'),
+                'received_by' => $user->id, 'received_at' => now(), 'request_key' => $key, 'request_hash' => $hash,
             ]);
-            foreach (PurchaseOrderItem::query()->where('purchase_order_id', $locked->id)->orderBy('ingredient_id')->get() as $line) {
+            foreach ($lines as $line) {
+                $quantity = $quantities[$line->ingredient_id] ?? 0;
+                if ($quantity === 0) {
+                    continue;
+                }
                 $batch = $this->inventory->receive($locked->restaurant_id, $locked->branch_id, $locationId, $line->ingredient_id,
-                    $line->quantity_base, $line->unit_cost_minor, $expiresOn, 'purchase', $user->id);
+                    $quantity, $line->unit_cost_minor, $expiresOn, 'purchase', $user->id);
                 GoodsReceiptItem::query()->create([
-                    'goods_receipt_id' => $receipt->id,
-                    'ingredient_id' => $line->ingredient_id,
-                    'batch_id' => $batch->id,
-                    'quantity_base' => $line->quantity_base,
-                    'unit_cost_minor' => $line->unit_cost_minor,
-                    'expires_on' => $expiresOn,
+                    'goods_receipt_id' => $receipt->id, 'ingredient_id' => $line->ingredient_id,
+                    'batch_id' => $batch->id, 'quantity_base' => $quantity,
+                    'unit_cost_minor' => $line->unit_cost_minor, 'expires_on' => $expiresOn,
                 ]);
             }
-            $locked->update(['status' => 'received']);
+            $locked->update(['status' => array_sum($quantities) === array_sum($outstanding) ? 'received' : 'partially_received']);
             $this->audit->log((int) $locked->restaurant_id, $user->id, 'purchase.received', 'goods_receipt', (int) $receipt->id);
 
             return $receipt;
