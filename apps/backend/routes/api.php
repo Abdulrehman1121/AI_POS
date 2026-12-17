@@ -479,6 +479,27 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
             return $table;
         }, 3);
     });
+    Route::post('/staff/floor-plan/tables/{id}/position', function (Request $request, int $id) use ($staff, $scope) {
+        $user = $staff($request, 'tables.manage');
+        $data = $request->validate([
+            'floor_id' => 'required|integer|min:1',
+            'pos_x' => 'required|integer|min:0|max:4000', 'pos_y' => 'required|integer|min:0|max:4000',
+            'previous_x' => 'required|integer|min:0|max:4000', 'previous_y' => 'required|integer|min:0|max:4000',
+        ]);
+
+        return DB::transaction(function () use ($scope, $user, $id, $data) {
+            $table = $scope(DiningTable::class, $user)->lockForUpdate()->findOrFail($id);
+            abort_if((int) $table->floor_id !== (int) $data['floor_id'], 409, 'The table has moved floors. Refresh the floor plan.');
+            if ((int) $table->pos_x === (int) $data['pos_x'] && (int) $table->pos_y === (int) $data['pos_y']) {
+                return $table;
+            }
+            abort_if((int) $table->pos_x !== (int) $data['previous_x'] || (int) $table->pos_y !== (int) $data['previous_y'],
+                409, 'The table position has changed. Refresh the floor plan.');
+            $table->update(collect($data)->only(['pos_x', 'pos_y'])->all());
+
+            return $table;
+        }, 3);
+    });
     Route::get('/staff/reservations', function (Request $request) use ($staff, $scope) {
         $user = $staff($request, 'reservations.manage');
 

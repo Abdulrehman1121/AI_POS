@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\DiningTable;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
@@ -259,6 +260,22 @@ class CommercialWorkflowTest extends TestCase
         $this->getJson('/api/staff/attendance')->assertOk()->assertJsonPath('open', null)->assertJsonCount(1, 'history');
         $this->assertDatabaseCount('attendance_records', 1);
         $this->assertDatabaseHas('audit_logs', ['action' => 'attendance.clocked_out', 'subject_id' => $shift]);
+    }
+
+    public function test_floor_position_updates_only_coordinates_and_rejects_stale_drags(): void
+    {
+        $this->loginOwner();
+        $owner = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $table = DiningTable::query()->where('branch_id', $owner->branch_id)->firstOrFail();
+        $outside = DiningTable::query()->where('restaurant_id', '!=', $owner->restaurant_id)->firstOrFail();
+        $position = ['floor_id' => $table->floor_id, 'previous_x' => $table->pos_x, 'previous_y' => $table->pos_y, 'pos_x' => 95, 'pos_y' => 112];
+        $this->postJson('/api/staff/floor-plan/tables/'.$outside->id.'/position', $position)->assertNotFound();
+
+        $url = '/api/staff/floor-plan/tables/'.$table->id.'/position';
+        $this->postJson($url, $position)->assertOk()->assertJsonPath('name', $table->name)->assertJsonPath('pos_x', 95);
+        $this->postJson($url, $position)->assertOk();
+        $this->postJson($url, array_replace($position, ['pos_x' => 96]))->assertConflict();
+        $this->assertDatabaseHas('dining_tables', ['id' => $table->id, 'pos_x' => 95, 'pos_y' => 112, 'capacity' => $table->capacity]);
     }
 
     private function loginFor(string $email, string $password): string

@@ -487,6 +487,20 @@ try {
   await terminal.getByLabel('Horizontal position').fill('220')
   await terminal.getByRole('button', { name: 'Save table' }).click()
   await terminal.getByText('Table saved.', { exact: true }).waitFor()
+  const floorMarker = terminal.locator('.floor-table').filter({ hasText: new RegExp(`^${table.name}`) })
+  await floorMarker.scrollIntoViewIfNeeded()
+  const box = await floorMarker.boundingBox()
+  assert.ok(box)
+  const oldY = Number(await terminal.getByLabel('Vertical position').inputValue())
+  await terminal.mouse.move(box.x + 16, box.y + 16)
+  await terminal.mouse.down()
+  await terminal.mouse.move(box.x + 42, box.y + 36, { steps: 8 })
+  await terminal.mouse.up()
+  await terminal.getByText('Table moved.', { exact: true }).waitFor()
+  assert.equal(await terminal.getByLabel('Horizontal position').inputValue(), '246')
+  assert.equal(Number(await terminal.getByLabel('Vertical position').inputValue()), oldY + 20)
+  const floorPlan = await staff.request.get(base + '/api/staff/floor-plan', { headers })
+  assert.equal(Number((await floorPlan.json()).tables.find(({ id }) => id === table.id).pos_x), 246)
   await terminal.getByRole('button', { name: 'Reservations', exact: true }).click()
   const reservation = `Test reservation ${Date.now()}`
   const restaurantDate = (minutes) => {
@@ -507,7 +521,7 @@ try {
   await tableCard.getByRole('button', { name: 'Close session' }).click()
   await tableCard.getByRole('button', { name: 'Finish cleaning' }).click()
   await tableCard.getByText('available', { exact: true }).waitFor()
-  console.log('PASS floor editing, reservations and table-session seating use the same records')
+  console.log('PASS dragging a table saves its position and reservations still seat the same table')
 
   await terminal.getByRole('button', { name: 'Customers', exact: true }).click()
   const customer = `Demo customer ${Date.now()}`
