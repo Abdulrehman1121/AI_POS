@@ -29,11 +29,13 @@
 
 - Categories can specify daily service hours, including overnight windows. Checkout revalidates availability against the restaurant’s local time.
 
+- Staff can clock in and out. Managers can review branch attendance and close another employee’s shift with a recorded reason.
+
 ## Remaining work
 
 1. Add fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
 2. Add shared modifier group and option retirement controls, expiry alerts and complete lot restoration, accounting-grade profit reports.
-3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff attendance, tenant and customer data exports, and retention controls.
+3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff shift scheduling, tenant and customer data exports, and retention controls.
 4. Add floor drag-and-drop and table transfers, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
 5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.
 6. Extend optional archival beyond order summaries to operation events and reconciliation, with edge ownership and explicit conflict handling. Validate duplicate recovery during physical WAN flaps.

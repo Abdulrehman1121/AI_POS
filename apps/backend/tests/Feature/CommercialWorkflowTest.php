@@ -228,6 +228,39 @@ class CommercialWorkflowTest extends TestCase
         $this->postJson($base.'/adjustments', $discard)->assertNotFound();
     }
 
+    public function test_attendance_replays_preserve_shifts_and_only_branch_managers_can_end_other_shifts(): void
+    {
+        $this->loginOwner();
+        $owner = $this->loginFor('owner1@demo.test', 'local-validation-only');
+        $outside = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->withToken($owner)->postJson('/api/staff/team', [
+            'name' => 'Attendance cashier', 'email' => 'attendance@test.example',
+            'password' => 'long-attendance-password', 'role' => 'cashier',
+        ])->assertSuccessful();
+        $staff = $this->loginFor('attendance@test.example', 'long-attendance-password');
+        $this->withToken($staff);
+        $entry = ['idempotency_key' => (string) Str::uuid()];
+        $clock = '/api/staff/attendance/clock-in';
+        $shift = $this->postJson($clock, $entry)->assertCreated()->json('id');
+        $this->postJson($clock, $entry)->assertOk()->assertJsonPath('id', $shift);
+        $this->postJson($clock, ['idempotency_key' => (string) Str::uuid()])->assertConflict();
+        $this->getJson('/api/staff/attendance')->assertOk()->assertJsonPath('open.id', $shift)->assertJsonCount(0, 'branch');
+        $end = '/api/staff/attendance/'.$shift.'/clock-out';
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($outside)->postJson($end, ['reason' => 'Outside branch'])->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($owner)->postJson($end)->assertUnprocessable();
+        $this->postJson($end, ['reason' => 'Confirmed at handover'])->assertOk();
+        $this->getJson('/api/staff/attendance')->assertOk()->assertJsonPath('branch.0.employee.name', 'Attendance cashier');
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($staff)->postJson($clock, $entry)->assertOk()->assertJsonPath('id', $shift);
+        $this->getJson('/api/staff/attendance')->assertOk()->assertJsonPath('open', null)->assertJsonCount(1, 'history');
+        $this->assertDatabaseCount('attendance_records', 1);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'attendance.clocked_out', 'subject_id' => $shift]);
+    }
+
     private function loginFor(string $email, string $password): string
     {
         $this->app['auth']->forgetGuards();

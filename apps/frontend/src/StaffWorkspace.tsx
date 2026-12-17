@@ -1,3 +1,4 @@
+import AttendancePanel from './AttendancePanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, BarChart3, Bell, BellRing, CalendarClock, ChefHat, Contact, ClipboardList, LayoutGrid, LogOut, MessageSquare, Map, Monitor, Package, Printer, Receipt, Shield, TicketPercent, Truck, Users, Utensils, Wallet } from 'lucide-react'
 import { api, ApiError, errorMessage, money } from './api'
@@ -30,7 +31,7 @@ type Table = { id: number; name: string; public_id: string; occupancy: string; o
 type ServiceCall = { id: number; type: string; dining_table_id: number }
 type Code = { image: string; url: string }
 type Dialog = { title: string; code: Code } | null
-type Page = 'Orders' | 'POS' | 'Tables' | 'Kitchen' | 'Service' | 'Registers' | 'Waiting list' | 'Feedback' | 'Sales' | 'Stock' | 'Edit menu' | 'Purchases' | 'Team' | 'Floor plan' | 'Reservations' | 'Notifications' | 'Printers' | 'Customers' | 'Expenses' | 'Promotions' | 'Dispatch'
+type Page = 'Orders' | 'POS' | 'Tables' | 'Kitchen' | 'Service' | 'Registers' | 'Waiting list' | 'Feedback' | 'Sales' | 'Stock' | 'Edit menu' | 'Purchases' | 'Team' | 'Floor plan' | 'Reservations' | 'Notifications' | 'Printers' | 'Customers' | 'Expenses' | 'Promotions' | 'Dispatch' | 'Attendance'
 type WaitEntry = { id: number; queue_number: string; guest_name: string; adults: number; children: number }
 type Feedback = { id: number; overall: number; comments: string | null; created_at: string }
 type StaffData = { orders: StaffOrder[]; products: Product[]; tables: Table[]; requests: ServiceCall[]; registers: RegisterData; queue: WaitEntry[]; feedback: Feedback[] }
@@ -50,6 +51,7 @@ const navigation = [
   { page: 'Floor plan', icon: Map, permission: 'tables.manage' },
   { page: 'Reservations', icon: CalendarClock, permission: 'reservations.manage' },
   { page: 'Team', icon: Shield, permission: 'staff.manage' },
+  { page: 'Attendance', icon: CalendarClock, permission: 'attendance.self' },
   { page: 'Customers', icon: Contact, permission: 'customers.manage' },
   { page: 'Expenses', icon: Receipt, permission: 'expenses.manage' },
   { page: 'Promotions', icon: TicketPercent, permission: 'promotions.manage' },
@@ -480,6 +482,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
         void refresh()
       }} />}
       {page === 'Team' && <StaffTeam token={token} />}
+      {page === 'Attendance' && <AttendancePanel token={token} canManage={can('staff.manage')} />}
       {page === 'Purchases' && <PurchasingPanel token={token} currency={currency} canPurchase={can('purchases.manage')} canPay={can('expenses.approve')} />}
       {page === 'Edit menu' && <MenuEditor token={token} currency={currency} onSaved={refresh} />}
       {(page === 'Sales' || page === 'Stock') && <OperationsReport key={page} page={page} token={token} currency={currency} />}

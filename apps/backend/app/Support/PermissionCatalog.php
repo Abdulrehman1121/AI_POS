@@ -34,6 +34,7 @@ final class PermissionCatalog
             'expenses.approve' => ['Finance', 'Approve expenses'],
             'customers.manage' => ['CRM', 'Manage customers and loyalty'],
             'promotions.manage' => ['Marketing', 'Manage promotions'],
+            'attendance.self' => ['Staff', 'Record personal attendance'],
             'staff.manage' => ['Staff', 'Manage staff, roles and attendance'],
             'reports.view' => ['Reports', 'View reports'],
             'settings.manage' => ['Settings', 'Manage restaurant settings'],
@@ -61,7 +62,7 @@ final class PermissionCatalog
         $restaurant = array_values(array_filter($all, fn (string $slug) => $slug !== 'platform.manage'));
         $manager = array_values(array_filter($restaurant, fn (string $slug) => ! in_array($slug, ['backups.manage'], true)));
 
-        return [
+        $roles = [
             'platform_admin' => $all,
             'owner' => $restaurant,
             'general_manager' => $restaurant,
@@ -80,5 +81,12 @@ final class PermissionCatalog
             'support_operator' => ['platform.manage'],
             'customer' => [],
         ];
+        foreach ($roles as $role => &$permissions) {
+            if (! in_array($role, ['customer', 'support_operator'], true) && ! in_array('attendance.self', $permissions, true)) {
+                $permissions[] = 'attendance.self';
+            }
+        }
+
+        return $roles;
     }
 }
