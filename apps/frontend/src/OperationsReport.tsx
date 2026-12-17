@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, downloadCsv, errorMessage, money } from './api'
+import { api, downloadFile, errorMessage, money } from './api'
 import StockLots, { type StockBalance } from './StockLots'
 
 type SalesReport = {
@@ -88,7 +88,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
   function exportLedger(day: string) {
     setExporting(true)
     setError('')
-    void downloadCsv(`/staff/reports/ledger.csv?date=${encodeURIComponent(day)}`, token, `branch-ledger-${day}.csv`, AbortSignal.timeout(30_000))
+    void downloadFile(`/staff/reports/ledger.csv?date=${encodeURIComponent(day)}`, token, `branch-ledger-${day}.csv`, AbortSignal.timeout(30_000))
       .catch((problem: unknown) => setError(errorMessage(problem))).finally(() => setExporting(false))
   }
 

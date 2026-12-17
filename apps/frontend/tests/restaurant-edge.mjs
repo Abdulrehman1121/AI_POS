@@ -590,6 +590,14 @@ try {
   terminal.once('dialog', (dialog) => dialog.accept())
   await customerCard.getByRole('button', { name: 'Record consent' }).click()
   await customerCard.getByText('Marketing consent granted').waitFor()
+  const customerDownload = terminal.waitForEvent('download')
+  await customerCard.getByRole('button', { name: 'Download customer data', exact: true }).click()
+  const customerFile = await customerDownload
+  const customerExport = JSON.parse(await readFile(await customerFile.path(), 'utf8'))
+  assert.equal(customerExport.customer.name, customer)
+  assert.equal(customerExport.consent[0].granted, true)
+  assert.equal(customerExport.loyalty_account.points_balance, 25)
+  console.log('PASS an owner can download a scoped copy of customer data')
 
   await terminal.getByRole('button', { name: 'Expenses', exact: true }).click()
   const expense = `Demo expense ${Date.now()}`

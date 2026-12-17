@@ -35,3 +35,5 @@ The browser scenario verifies catalog category, variation and modifier updates, 
 
 
 The browser scenario transfers a table while its guest browser has a queued order. It then verifies the new table label and a single order at the destination, before continuing through kitchen and settlement. It also verifies split supplier receipts, payments against the received value, attendance, expiry alerts and exact return of unused stock. PHPUnit covers distinct tax and service-charge rules across branches and checks each branch’s ledger and register totals.
+
+The suite schedules, edits and cancels a shift with a manager account, checks an employee’s personal schedule, and verifies the downloaded customer record. PHP coverage checks overlapping assignments, stale edits and tenant boundaries for exports.

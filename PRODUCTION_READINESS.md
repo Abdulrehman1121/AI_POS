@@ -15,7 +15,7 @@
 | Check | Result |
 |---|---|
 | PHP lint and changed-file Pint | Passed |
-| PHPUnit | 33 tests, 548 assertions passed |
+| PHPUnit | 35 tests, 592 assertions passed |
 | Standalone money smoke checks | 5 passed |
 | Frontend type check and production bundle | Passed |
 | Frontend lint and recommendation tests | Passed, 2 unit tests |
@@ -46,4 +46,4 @@ The optional advisors use Groq only when enabled and explicitly requested. Autom
 
 ## Continuation from 5cd78a0
 
-Module acceptance covered partial receipts, supplier payments, restaurant-local overnight menu schedules, shared option retirement, staff attendance, table transfers, floor dragging, expiry alerts, and returning unused stock to the original lots. The transfer scenario moves a party while its guest browser is offline and verifies that the queued order reaches the destination table once after reconnecting. Branch-level financial tests cover inclusive and exclusive tax, service charges, three invoice shares, isolated drawers, and ledger totals. Historical stock deductions lacking lot allocations require an audited manual adjustment.
+Module acceptance covered partial receipts, supplier payments, restaurant-local overnight menu schedules, shared option retirement, staff attendance and shift scheduling, customer data exports, table transfers, floor dragging, expiry alerts, and returning unused stock to the original lots. The transfer scenario moves a party while its guest browser is offline and verifies that the queued order reaches the destination table once after reconnecting. Branch-level financial tests cover inclusive and exclusive tax, service charges, three invoice shares, isolated drawers, and ledger totals. Historical stock deductions lacking lot allocations require an audited manual adjustment.

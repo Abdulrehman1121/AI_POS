@@ -15,7 +15,7 @@ export async function api<T>(path: string, token = '', body?: unknown, signal?: 
   return response.status === 204 ? undefined as T : await response.json() as T
 }
 
-export async function downloadCsv(path: string, token: string, filename: string, signal: AbortSignal) {
+export async function downloadFile(path: string, token: string, filename: string, signal: AbortSignal) {
   const response = await request(path, token, undefined, signal)
   const url = URL.createObjectURL(await response.blob())
   const link = document.createElement('a')

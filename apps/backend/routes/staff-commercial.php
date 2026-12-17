@@ -7,6 +7,7 @@ use App\Models\ExpenseCategory;
 use App\Models\IdempotencyRecord;
 use App\Models\LoyaltyAccount;
 use App\Models\LoyaltyTransaction;
+use App\Models\Order;
 use App\Models\Promotion;
 use App\Models\Restaurant;
 use App\Models\User;
@@ -61,6 +62,41 @@ Route::post('/staff/customers', function (Request $request, AuditLogger $audit) 
         return ['id' => $customer->id];
     });
 });
+Route::get('/staff/customers/{id}/export', function (Request $request, int $id, AuditLogger $audit) use ($staff, $customers) {
+    $actor = $staff($request, 'customers.manage');
+    $staff($request, 'backups.manage');
+    $customer = $customers($actor)->findOrFail($id);
+    $account = LoyaltyAccount::query()->where('restaurant_id', $actor->restaurant_id)
+        ->where('customer_id', $customer->id)->first();
+    $currency = Restaurant::query()->findOrFail($actor->restaurant_id)->currency;
+    $addressFields = ['label', 'line', 'area', 'postal_code', 'created_at'];
+    $consentFields = ['purpose', 'granted', 'recorded_at', 'source'];
+    $orderFields = ['public_id', 'number', 'channel', 'status', 'subtotal_minor', 'discount_minor', 'service_minor', 'tax_minor',
+        'delivery_fee_minor', 'total_minor', 'created_at'];
+    $loyaltyFields = ['points', 'reason', 'created_at'];
+    $audit->log((int) $actor->restaurant_id, $actor->id, 'customer.export_requested', 'customer', $customer->id);
+
+    return response()->streamJson([
+        'schema_version' => 1,
+        'exported_at' => now()->toIso8601String(),
+        'currency' => $currency,
+        'customer' => $customer->only(['public_id', 'name', 'phone', 'email', 'segment', 'created_at'])
+            + ['birthday' => $customer->birthday?->toDateString()],
+        'addresses' => $customer->addresses()->select(['id', ...$addressFields])->lazyById(250)
+            ->map(fn ($address) => $address->only($addressFields)),
+        'consent' => CustomerConsent::query()->where('customer_id', $customer->id)->select(['id', ...$consentFields])->lazyById(250)
+            ->map(fn ($consent) => array_replace($consent->only($consentFields), ['granted' => (bool) $consent->granted])),
+        'loyalty_account' => $account?->only(['points_balance', 'tier']),
+        'loyalty_transactions' => $account ? LoyaltyTransaction::query()->where('restaurant_id', $actor->restaurant_id)
+            ->where('loyalty_account_id', $account->id)->select(['id', ...$loyaltyFields])->lazyById(250)
+            ->map(fn ($entry) => $entry->only($loyaltyFields)) : [],
+        'orders' => Order::query()->where('restaurant_id', $actor->restaurant_id)->where('customer_id', $customer->id)
+            ->select(['id', ...$orderFields])->lazyById(250)->map(fn ($order) => $order->only($orderFields)),
+    ], headers: [
+        'Content-Disposition' => 'attachment; filename="customer-'.$customer->id.'.json"',
+        'Cache-Control' => 'private, no-store',
+    ]);
+})->middleware('throttle:12,1,customer-export:');
 Route::post('/staff/customers/{id}/consent', function (Request $request, int $id, AuditLogger $audit) use ($staff, $customers) {
     $actor = $staff($request, 'customers.manage');
     $data = $request->validate(['granted' => 'required|boolean']);

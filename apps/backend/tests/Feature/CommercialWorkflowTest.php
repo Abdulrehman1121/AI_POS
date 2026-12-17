@@ -353,6 +353,38 @@ class CommercialWorkflowTest extends TestCase
         $this->getJson($route)->assertOk()->assertJsonCount(0, 'branch');
     }
 
+    public function test_customer_export_excludes_internal_notes_and_requires_tenant_export_permission(): void
+    {
+        $this->loginOwner();
+        $owner = $this->loginFor('owner1@demo.test', 'local-validation-only');
+        $id = $this->withToken($owner)->postJson('/api/staff/customers', [
+            'name' => 'Export test customer', 'email' => 'customer@example.test', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertOk()->json('id');
+        $this->postJson('/api/staff/customers/'.$id.'/consent', ['granted' => true])->assertNoContent();
+        $this->postJson('/api/staff/customers/'.$id.'/loyalty', [
+            'points' => 15, 'reason' => 'Private staff note', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertOk();
+        $path = '/api/staff/customers/'.$id.'/export';
+        $export = $this->getJson($path)->assertOk()->assertDownload('customer-'.$id.'.json');
+        $serialized = $export->streamedContent();
+        $data = json_decode($serialized, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('customer@example.test', $data['customer']['email']);
+        $this->assertTrue($data['consent'][0]['granted']);
+        $this->assertSame(15, $data['loyalty_account']['points_balance']);
+        $this->assertSame(15, $data['loyalty_transactions'][0]['points']);
+        $this->assertStringNotContainsString('Private staff note', $serialized);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'customer.export_requested', 'subject_id' => $id]);
+
+        $this->postJson('/api/staff/team', [
+            'name' => 'Demo marketer', 'email' => 'marketing@test.example',
+            'password' => 'long-marketing-password', 'role' => 'marketing_manager',
+        ])->assertSuccessful();
+        $marketer = $this->loginFor('marketing@test.example', 'long-marketing-password');
+        $this->withToken($marketer)->getJson($path)->assertForbidden();
+        $outside = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->withToken($outside)->getJson($path)->assertNotFound();
+    }
+
     private function loginFor(string $email, string $password): string
     {
         $this->app['auth']->forgetGuards();

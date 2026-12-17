@@ -96,3 +96,10 @@ Lots expiring within three restaurant-local calendar days raise a branch alert. 
 ### Returning unused stock
 
 In Orders, a staff member with cancellation and inventory permissions can cancel an unbilled order in preparation and return its unused ingredients to their original lots. Record the reason in the return form. Lot balances and the original recorded cost reverse together. A deduction made before lot allocation was recorded requires a separate audited stock adjustment.
+
+
+### Shift schedules and customer exports
+
+Managers can schedule, reschedule and cancel future shifts in Attendance using the restaurant’s time zone. Employees see their upcoming shifts there. Recorded clock times remain available in the attendance history.
+
+Customers provides a JSON download to staff with both customer-management and backup permissions. The export contains profile and contact details, saved addresses, consent history, loyalty activity and linked order summaries. The audit log records the request.

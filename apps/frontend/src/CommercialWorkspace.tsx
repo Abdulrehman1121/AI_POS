@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { api, ApiError, errorMessage, money } from './api'
+import { api, ApiError, downloadFile, errorMessage, money } from './api'
 
 type Customer = { id: number; name: string; email: string | null; phone: string | null; points: number; marketing_consent: boolean | null }
 type Expense = { id: number; description: string; spent_on: string; amount_minor: number; status: string }
@@ -12,8 +12,8 @@ function minor(value: FormDataEntryValue | null) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
 }
 
-export default function CommercialWorkspace({ page, token, currency, canDraftExpense, canDecideExpense }: {
-  page: Page; token: string; currency: string; canDraftExpense: boolean; canDecideExpense: boolean
+export default function CommercialWorkspace({ page, token, currency, canDraftExpense, canDecideExpense, canExportCustomer }: {
+  page: Page; token: string; currency: string; canDraftExpense: boolean; canDecideExpense: boolean; canExportCustomer: boolean
 }) {
   const endpoint = resources[page]
   const [rows, setRows] = useState<(Customer | Expense | Promotion)[]>()
@@ -99,6 +99,13 @@ export default function CommercialWorkspace({ page, token, currency, canDraftExp
           if (granted && !window.confirm('Record that this customer agreed to receive marketing?')) return
           void write(`${endpoint}/${row.id}/consent`, { granted }, 'Consent recorded.')
         }}>{row.marketing_consent ? 'Withdraw consent' : 'Record consent'}</button>
+        {canExportCustomer && <button type="button" disabled={busy || !!attempt} onClick={() => {
+          setNotice('')
+          setBusy(true)
+          void downloadFile(`${endpoint}/${row.id}/export`, token, `customer-${row.id}.json`, AbortSignal.timeout(30000))
+            .then(() => setNotice('Customer export downloaded.')).catch((error: unknown) => setNotice(errorMessage(error)))
+            .finally(() => setBusy(false))
+        }}>Download customer data</button>}
         <form onSubmit={(event) => {
           event.preventDefault()
           const form = event.currentTarget

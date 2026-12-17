@@ -519,7 +519,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
       </div>}
       {(['Customers', 'Expenses', 'Promotions'] as const).map((name) => page === name &&
         <CommercialWorkspace key={name} page={name} token={token} currency={currency}
-          canDraftExpense={can('expenses.manage')} canDecideExpense={can('expenses.approve')} />)}
+          canDraftExpense={can('expenses.manage')} canDecideExpense={can('expenses.approve')} canExportCustomer={can('backups.manage')} />)}
       {page === 'Dispatch' && <DispatchDesk token={token} currency={currency} canConfigure={can('settings.manage')} />}
       {page === 'Printers' && <PrinterPanel token={token} canConfigure={can('settings.manage')} />}
       {page === 'Notifications' && <BranchAlerts token={token} />}

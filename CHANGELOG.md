@@ -4,8 +4,9 @@
 
 - Added partial supplier receipts and finance-approved payments tied to received stock.
 - Added daily and overnight menu hours, shared modifier groups and option retirement.
-- Added attendance clocks and manager review, table transfers that preserve guest sessions, and floor-plan dragging.
+- Added attendance clocks, shift scheduling and manager review, table transfers that preserve guest sessions, and floor-plan dragging.
 - Added branch expiry alerts and exact lot restoration for eligible order cancellations.
+- Added permission-scoped customer data downloads.
 
 ## 0.9.5-dev
 
