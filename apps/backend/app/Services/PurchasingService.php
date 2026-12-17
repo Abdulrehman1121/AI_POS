@@ -12,6 +12,7 @@ use App\Models\InventoryLocation;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
 use App\Models\Supplier;
+use App\Models\SupplierPayment;
 use App\Models\User;
 use App\Support\DomainException;
 use Illuminate\Support\Facades\DB;
@@ -150,6 +151,44 @@ final class PurchasingService
             $this->audit->log((int) $locked->restaurant_id, $user->id, 'purchase.received', 'goods_receipt', (int) $receipt->id);
 
             return $receipt;
+        }, 3);
+    }
+
+    /** @param array{amount_minor: int, method: string, reference?: ?string, paid_on: string, idempotency_key: string} $input */
+    public function recordPayment(PurchaseOrder $order, User $user, array $input): SupplierPayment
+    {
+        return DB::transaction(function () use ($order, $user, $input) {
+            $locked = PurchaseOrder::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $key = strtolower($input['idempotency_key']);
+            $reference = $input['reference'] ?? null;
+            $amount = (int) $input['amount_minor'];
+            $previous = $locked->supplierPayments()->where('request_key', $key)->first();
+            if ($previous) {
+                if ((int) $previous->amount_minor !== $amount || $previous->method !== $input['method']
+                    || $previous->reference !== $reference || $previous->paid_on !== $input['paid_on']) {
+                    throw new DomainException('This payment was already submitted with different details.', 409);
+                }
+
+                return $previous;
+            }
+            if (! in_array($locked->status, ['partially_received', 'received'], true)) {
+                throw new DomainException('Supplier payments require received stock.');
+            }
+            $receivedValue = $locked->items()->withReceivedQuantity()->get()
+                ->sum(fn ($line) => (int) $line->received_quantity * (int) $line->unit_cost_minor);
+            $paid = (int) $locked->supplierPayments()->sum('amount_minor');
+            if ($amount > $receivedValue - $paid) {
+                throw new DomainException('Payment exceeds the unpaid value of received stock.');
+            }
+            $payment = $locked->supplierPayments()->create([
+                'restaurant_id' => $locked->restaurant_id, 'supplier_id' => $locked->supplier_id,
+                'amount_minor' => $amount, 'method' => $input['method'], 'reference' => $reference,
+                'paid_on' => $input['paid_on'], 'recorded_by' => $user->id, 'request_key' => $key,
+            ]);
+            $this->audit->log((int) $locked->restaurant_id, $user->id, 'purchase.payment_recorded', 'supplier_payment', (int) $payment->id,
+                ['purchase_order_id' => $locked->id, 'amount_minor' => $amount]);
+
+            return $payment;
         }, 3);
     }
 

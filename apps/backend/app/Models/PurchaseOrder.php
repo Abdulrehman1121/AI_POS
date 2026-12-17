@@ -13,6 +13,11 @@ class PurchaseOrder extends RestaurantModel
         return $this->hasMany(PurchaseOrderItem::class);
     }
 
+    public function supplierPayments(): HasMany
+    {
+        return $this->hasMany(SupplierPayment::class);
+    }
+
     public function receipts(): HasMany
     {
         return $this->hasMany(GoodsReceipt::class);

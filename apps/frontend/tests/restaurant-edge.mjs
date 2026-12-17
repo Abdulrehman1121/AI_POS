@@ -305,6 +305,16 @@ try {
   const afterStock = await staff.request.get(base + '/api/staff/inventory/balances', { headers })
   assert.equal(Number((await afterStock.json()).find((row) => row.id === chicken.id).quantity_base), Number(chicken.quantity_base) + 10)
   console.log('PASS partial receipts update stock and close the purchase only after all quantities arrive')
+  const paymentReference = `PO-DEMO-${Date.now()}`
+  await purchase.getByLabel(/Supplier payment amount/).fill('4.00')
+  await purchase.getByLabel('Supplier payment reference', { exact: true }).fill(paymentReference)
+  await purchase.getByRole('button', { name: 'Record supplier payment', exact: true }).click()
+  await terminal.getByText('Supplier payment recorded.', { exact: true }).waitFor()
+  await purchase.getByText(paymentReference, { exact: false }).waitFor()
+  const purchases = await staff.request.get(base + '/api/staff/purchases', { headers })
+  assert.ok((await purchases.json()).orders.some((order) => Number(order.paid_minor) === 400
+    && order.supplier_payments.some((payment) => payment.reference === paymentReference)))
+  console.log('PASS a supplier payment is recorded against stock received in the branch')
 
   await terminal.getByRole('button', { name: 'Stock', exact: true }).click()
   await terminal.getByRole('button', { name: `View lots for Chicken at ${chicken.location}`, exact: true }).click()

@@ -2,14 +2,17 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, ApiError, errorMessage, money } from './api'
 
 type Named = { id: number; name: string }
-type PurchaseItem = { id: number; ingredient_id: number; quantity_base: number; received_quantity: number }
-type Purchase = { id: number; number: string; supplier_id: number; status: string; total_minor: number; items: PurchaseItem[] }
+type PurchaseItem = { id: number; ingredient_id: number; quantity_base: number; received_quantity: number; unit_cost_minor: number }
+type SupplierPayment = { id: number; amount_minor: number; method: string; reference: string | null }
+type Purchase = { id: number; number: string; supplier_id: number; status: string; total_minor: number; items: PurchaseItem[]; paid_minor: number | null; supplier_payments?: SupplierPayment[] }
 type ReceiptRequest = { location_id: number; expires_on: string | null; idempotency_key: string; lines: Pick<Line, 'ingredient_id' | 'quantity_base'>[] }
-type Purchases = { orders: Purchase[]; suppliers: Named[]; ingredients: Named[]; locations: Named[] }
+type Purchases = { orders: Purchase[]; suppliers: Named[]; ingredients: Named[]; locations: Named[]; business_date: string }
 type Line = { ingredient_id: number; quantity_base: number; unit_cost_minor: number }
 type Submission = { supplier_id: number; lines: Line[]; idempotency_key: string }
 
-export default function PurchasingPanel({ token, currency }: { token: string; currency: string }) {
+export default function PurchasingPanel({ token, currency, canPurchase, canPay }: {
+  token: string; currency: string; canPurchase: boolean; canPay: boolean
+}) {
   const [data, setData] = useState<Purchases>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -40,6 +43,7 @@ export default function PurchasingPanel({ token, currency }: { token: string; cu
 
   return <section>
     {notice && <p className="notice" role="status">{notice}</p>}
+    {canPurchase && <>
     <form className="panel" onSubmit={(event) => {
       event.preventDefault()
       const form = event.currentTarget
@@ -99,14 +103,17 @@ export default function PurchasingPanel({ token, currency }: { token: string; cu
       }}>Add line</button>
       <button disabled={busy} className="primary">{draft ? 'Retry same purchase' : 'Create purchase'}</button>
     </form>
+    </>}
     <div className="staff-cards">{data?.orders.map((order) => <article key={order.id}>
       <h2>{order.number}</h2>
       <p>{data.suppliers.find((supplier) => supplier.id === order.supplier_id)?.name ?? 'Supplier'} · {money(order.total_minor, currency)} · {order.status.replaceAll('_', ' ')}</p>
-      {order.status === 'draft' && <button disabled={busy} onClick={() => void update(async () => {
+      {canPurchase && order.status === 'draft' && <button disabled={busy} onClick={() => void update(async () => {
         await api(`/staff/purchases/${order.id}/approve`, token, {}, AbortSignal.timeout(8000))
       }, 'Purchase approved.')}>Approve purchase</button>}
-      {['approved', 'partially_received'].includes(order.status) && <ReceivePurchase
+      {canPurchase && ['approved', 'partially_received'].includes(order.status) && <ReceivePurchase
         order={order} locations={data.locations} ingredients={data.ingredients} token={token} busy={busy} update={update} />}
+      {['partially_received', 'received'].includes(order.status) && <PurchasePayments order={order}
+        token={token} currency={currency} day={data.business_date} canPay={canPay} busy={busy} update={update} />}
     </article>)}</div>
   </section>
 }
@@ -159,4 +166,53 @@ function ReceivePurchase({ order, locations, ingredients, token, busy, update }:
     </fieldset>
     <button className="primary" disabled={busy}>{pending ? 'Retry same receipt' : 'Receive purchase'}</button>
   </form>
+}
+
+const methods: Record<string, string> = { bank: 'Bank transfer', raast: 'Raast', cheque: 'Cheque', cash_external: 'Cash paid outside the register' }
+
+function PurchasePayments({ order, token, currency, day, canPay, busy, update }: {
+  order: Purchase; token: string; currency: string; day: string; canPay: boolean; busy: boolean
+  update: (task: () => Promise<void>, message: string) => Promise<void>
+}) {
+  const [pending, setPending] = useState<{ amount_minor: number; method: string; reference: string | null; paid_on: string; idempotency_key: string }>()
+  const paid = Number(order.paid_minor ?? 0)
+  const receivedValue = order.items.reduce((value, item) => value + Number(item.received_quantity) * item.unit_cost_minor, 0)
+  const outstanding = receivedValue - paid
+  const formatMoney = (minor: number) => new Intl.NumberFormat('en-PK', {
+    style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(minor / 100)
+  return <section>
+    <p>Supplier paid {formatMoney(paid)} · Due for received stock {formatMoney(outstanding)}</p>
+    {order.supplier_payments?.map((payment) => <p key={payment.id}>{formatMoney(payment.amount_minor)} · {methods[payment.method]}{payment.reference && ` · ${payment.reference}`}</p>)}
+    {canPay && (outstanding > 0 || pending) && <form onSubmit={(event) => {
+      event.preventDefault()
+      const form = event.currentTarget
+      const fields = new FormData(form)
+      const request = pending ?? {
+        amount_minor: Math.round(Number(fields.get('amount')) * 100),
+        method: String(fields.get('method')), reference: String(fields.get('reference')).trim() || null,
+        paid_on: String(fields.get('paid_on')), idempotency_key: crypto.randomUUID(),
+      }
+      setPending(request)
+      void update(async () => {
+        try {
+          await api(`/staff/purchases/${order.id}/payments`, token, request, AbortSignal.timeout(8000))
+          setPending(undefined)
+          form.reset()
+        } catch (error) {
+          if (error instanceof ApiError && [401, 403, 404, 409, 422].includes(error.status)) setPending(undefined)
+          throw error
+        }
+      }, 'Supplier payment recorded.')
+    }}>
+      <fieldset disabled={busy || !!pending}>
+        <legend>Record supplier payment</legend>
+        <label>Supplier payment amount ({currency})<input name="amount" type="number" min="0.01" max={(outstanding / 100).toFixed(2)} step="0.01" required /></label>
+        <label>Supplier payment method<select aria-label="Supplier payment method" name="method">{Object.entries(methods).map(([method, label]) => <option key={method} value={method}>{label}</option>)}</select></label>
+        <label>Supplier payment reference<input name="reference" maxLength={64} /></label>
+        <label>Supplier payment date<input type="date" name="paid_on" max={day} defaultValue={day} required /></label>
+      </fieldset>
+      <button className="primary" disabled={busy}>{pending ? 'Retry same supplier payment' : 'Record supplier payment'}</button>
+    </form>}
+  </section>
 }

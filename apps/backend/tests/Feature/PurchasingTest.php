@@ -89,4 +89,46 @@ class PurchasingTest extends TestCase
         $this->assertDatabaseHas('inventory_balances', ['ingredient_id' => $ingredient->id, 'quantity_base' => 100010]);
         $this->assertDatabaseCount('goods_receipts', 2);
     }
+
+    public function test_supplier_payments_are_scoped_to_received_value_and_do_not_touch_cash_drawers(): void
+    {
+        $this->loginOwner();
+        $ingredient = Ingredient::query()->where('sku', 'DEMO-CHICKEN')->firstOrFail();
+        $location = InventoryLocation::query()->where('restaurant_id', $ingredient->restaurant_id)->firstOrFail();
+        $supplier = $this->postJson('/api/staff/suppliers', ['name' => 'Supplier with an invoice'])->assertSuccessful()->json('id');
+        $order = $this->postJson('/api/staff/purchases', [
+            'supplier_id' => $supplier, 'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['ingredient_id' => $ingredient->id, 'quantity_base' => 10, 'unit_cost_minor' => 80]],
+        ])->assertSuccessful()->json('id');
+        $endpoint = '/api/staff/purchases/'.$order;
+        $request = [
+            'amount_minor' => 100, 'method' => 'raast', 'reference' => 'BANK-123',
+            'paid_on' => now('Asia/Karachi')->toDateString(), 'idempotency_key' => (string) Str::uuid(),
+        ];
+        $this->postJson($endpoint.'/payments', $request)->assertUnprocessable();
+        $this->postJson($endpoint.'/approve')->assertSuccessful();
+        $this->postJson($endpoint.'/receive', [
+            'location_id' => $location->id, 'idempotency_key' => (string) Str::uuid(),
+            'lines' => [['ingredient_id' => $ingredient->id, 'quantity_base' => 4]],
+        ])->assertCreated();
+        $payment = $this->postJson($endpoint.'/payments', $request)->assertCreated()->json('id');
+        $this->postJson($endpoint.'/payments', $request)->assertOk()->assertJsonPath('id', $payment);
+        $this->postJson($endpoint.'/payments', array_replace($request, ['amount_minor' => 101]))->assertConflict();
+        $this->postJson($endpoint.'/payments', array_replace($request, ['amount_minor' => 221, 'idempotency_key' => (string) Str::uuid()]))
+            ->assertUnprocessable();
+        $this->getJson('/api/staff/purchases')->assertOk()->assertJsonPath('orders.0.paid_minor', 100);
+        $this->assertDatabaseCount('supplier_payments', 1);
+        $this->assertDatabaseCount('cash_movements', 0);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'purchase.payment_recorded', 'subject_id' => $payment]);
+
+        $this->postJson('/api/staff/team', [
+            'name' => 'Purchasing agent', 'email' => 'buyer@team.test',
+            'password' => 'long-fixture-password', 'role' => 'purchasing_manager',
+        ])->assertSuccessful();
+        $this->app['auth']->forgetGuards();
+        $buyer = $this->postJson('/api/login', ['email' => 'buyer@team.test', 'password' => 'long-fixture-password'])->assertOk()->json('token');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($buyer)->getJson('/api/staff/purchases')->assertOk()->assertJsonMissingPath('orders.0.supplier_payments');
+        $this->postJson($endpoint.'/payments', $request)->assertForbidden();
+    }
 }

@@ -95,7 +95,7 @@ export default function StaffWorkspace() {
 function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
   const { token } = auth
   const currency = auth.restaurant?.currency ?? 'PKR'
-  const allowed = navigation.filter((item) => auth.permissions.includes(item.permission) || (item.page === 'Expenses' && auth.permissions.includes('expenses.approve')) || (item.page === 'Registers' && auth.permissions.includes('registers.review')))
+  const allowed = navigation.filter((item) => auth.permissions.includes(item.permission) || ((item.page === 'Expenses' || item.page === 'Purchases') && auth.permissions.includes('expenses.approve')) || (item.page === 'Registers' && auth.permissions.includes('registers.review')))
   const [page, setPage] = useState<Page>(allowed[0]?.page ?? 'Orders')
   const [data, setData] = useState(empty)
   const [notice, setNotice] = useState('')
@@ -480,7 +480,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
         void refresh()
       }} />}
       {page === 'Team' && <StaffTeam token={token} />}
-      {page === 'Purchases' && <PurchasingPanel token={token} currency={currency} />}
+      {page === 'Purchases' && <PurchasingPanel token={token} currency={currency} canPurchase={can('purchases.manage')} canPay={can('expenses.approve')} />}
       {page === 'Edit menu' && <MenuEditor token={token} currency={currency} onSaved={refresh} />}
       {(page === 'Sales' || page === 'Stock') && <OperationsReport key={page} page={page} token={token} currency={currency} />}
       {page === 'Registers' && <RegistersPanel data={data.registers} canRecord={can('payments.record')} token={token} currency={currency} disabled={busy || stale} run={run} />}

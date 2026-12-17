@@ -732,11 +732,20 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return response()->noContent();
     });
-    Route::get('/staff/purchases', function (Request $request) use ($staff, $scope) {
-        $user = $staff($request, 'purchases.manage');
+    Route::get('/staff/purchases', function (Request $request) use ($staff, $scope, $businessDay) {
+        $permission = $request->user()->hasPermission('purchases.manage') ? 'purchases.manage' : 'expenses.approve';
+        $user = $staff($request, $permission);
+        $canRecordPayments = $user->hasPermission('expenses.approve');
+        $orders = $scope(PurchaseOrder::class, $user)
+            ->with(['items' => fn ($query) => $query->withReceivedQuantity()])
+            ->withSum('supplierPayments as paid_minor', 'amount_minor');
+        if ($canRecordPayments) {
+            $orders->with(['supplierPayments' => fn ($query) => $query->latest('id')->limit(10)]);
+        }
 
         return [
-            'orders' => $scope(PurchaseOrder::class, $user)->with(['items' => fn ($query) => $query->withReceivedQuantity()])->latest('id')->limit(100)->get(),
+            'orders' => $orders->latest('id')->limit(100)->get(),
+            'business_date' => $businessDay($user)->toDateString(),
             'suppliers' => Supplier::query()->where('restaurant_id', $user->restaurant_id)->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'ingredients' => Ingredient::query()->where('restaurant_id', $user->restaurant_id)->orderBy('name')->get(['id', 'name']),
             'locations' => $scope(InventoryLocation::class, $user)->orderBy('name')->get(['id', 'name']),
@@ -776,6 +785,19 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         ]);
 
         return $purchasing->receive($scope(PurchaseOrder::class, $user)->findOrFail($id), $user, $data);
+    });
+    Route::post('/staff/purchases/{id}/payments', function (Request $request, int $id, PurchasingService $purchasing) use ($staff, $scope, $businessDay) {
+        $user = $staff($request, 'expenses.approve');
+        $order = $scope(PurchaseOrder::class, $user)->findOrFail($id);
+        $data = $request->validate([
+            'amount_minor' => 'required|integer|min:1|max:4294967295', 'method' => 'required|in:bank,raast,cheque,cash_external',
+            'reference' => 'nullable|required_unless:method,cash_external|string|max:64',
+            'paid_on' => 'required|date_format:Y-m-d|before_or_equal:'.$businessDay($user)->toDateString(),
+            'idempotency_key' => 'required|uuid',
+        ]);
+        $data['paid_on'] = $businessDay($user, $data['paid_on'])->setTimezone(config('app.timezone'))->toDateTimeString();
+
+        return $purchasing->recordPayment($order, $user, $data);
     });
     Route::get('/staff/feedback', function (Request $request) use ($staff, $scope) {
         return $scope(FeedbackEntry::class, $staff($request, 'feedback.manage'))
