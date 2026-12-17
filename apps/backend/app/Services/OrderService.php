@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Branch;
+use App\Models\Customer;
 use App\Models\DeliveryZone;
 use App\Models\IdempotencyRecord;
 use App\Models\KitchenStation;
@@ -116,12 +117,19 @@ final class OrderService
                         }
                     }
                 }
+                $customerId = isset($input['customer_id']) ? (int) $input['customer_id'] : null;
+                if (isset($input['customer_public_id'])) {
+                    $customerId = Customer::query()->where('restaurant_id', $restaurantId)->where('public_id', $input['customer_public_id'])->value('id');
+                    if ($customerId === null) {
+                        throw new DomainException('That customer is no longer available.');
+                    }
+                }
                 $quote = $this->pricing->quote(
                     $restaurantId,
                     $branchId,
                     $lines,
                     isset($input['coupon']) ? (string) $input['coupon'] : null,
-                    isset($input['customer_id']) ? (int) $input['customer_id'] : null,
+                    $customerId,
                     (int) ($zone?->fee_minor ?? $input['delivery_fee_minor'] ?? 0),
                 );
                 if ($zone && $quote['subtotal_minor'] < $zone->min_order_minor) {
@@ -144,7 +152,7 @@ final class OrderService
                     'status' => $hold ? 'held' : 'confirmed',
                     'dining_table_id' => $session?->dining_table_id,
                     'table_session_id' => $session?->id,
-                    'customer_id' => $input['customer_id'] ?? null,
+                    'customer_id' => $customerId,
                     'session_device_id' => $deviceId,
                     'guest_count' => (int) ($input['guest_count'] ?? $session?->guest_count ?? 1),
                     'note' => isset($input['note']) ? mb_substr((string) $input['note'], 0, 500) : null,
@@ -463,6 +471,7 @@ final class OrderService
             'coupon' => $input['coupon'] ?? null,
             'hold' => (bool) ($input['hold'] ?? false),
             'delivery_fee_minor' => (int) ($input['delivery_fee_minor'] ?? 0),
-        ] + (isset($input['fulfillment_details']) ? ['fulfillment' => $input['fulfillment_details']] : [])));
+        ] + (isset($input['fulfillment_details']) ? ['fulfillment' => $input['fulfillment_details']] : [])
+            + (isset($input['customer_public_id']) ? ['customer_public_id' => $input['customer_public_id']] : [])));
     }
 }

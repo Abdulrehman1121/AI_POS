@@ -385,6 +385,29 @@ class CommercialWorkflowTest extends TestCase
         $this->withToken($outside)->getJson($path)->assertNotFound();
     }
 
+    public function test_pos_customer_link_is_tenant_scoped_and_part_of_the_order_retry_identity(): void
+    {
+        $this->loginOwner();
+        $owner = $this->loginFor('owner1@demo.test', 'local-validation-only');
+        $id = $this->withToken($owner)->postJson('/api/staff/customers', [
+            'name' => 'Counter guest', 'email' => 'active@example.test', 'idempotency_key' => (string) Str::uuid(),
+        ])->assertSuccessful()->json('id');
+        $customer = $this->postJson('/api/staff/pos/customer-lookup', ['contact' => 'ACTIVE@example.test'])
+            ->assertOk()->assertJsonPath('name', 'Counter guest')->assertJsonMissingPath('email')->json('public_id');
+        $item = Product::query()->where('slug', 'chicken-biryani')->firstOrFail();
+        $request = ['lines' => [['product_id' => $item->id, 'qty' => 1]], 'idempotency_key' => (string) Str::uuid(),
+            'customer_public_id' => $customer];
+        $this->postJson('/api/staff/orders', array_replace($request, ['customer_public_id' => (string) Str::uuid()]))->assertUnprocessable();
+        $order = $this->postJson('/api/staff/orders', $request)->assertOk()->assertJsonPath('order.customer_id', $id)->json('order');
+        $this->postJson('/api/staff/orders', $request)->assertOk()->assertJsonPath('order.id', $order['id']);
+        $this->postJson('/api/staff/orders', array_diff_key($request, ['customer_public_id' => true]))->assertConflict();
+        $this->getJson('/api/staff/customers/'.$id.'/history')->assertOk()->assertJsonPath('orders.0.number', $order['number']);
+
+        $outside = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->withToken($outside)->postJson('/api/staff/pos/customer-lookup', ['contact' => 'active@example.test'])->assertNotFound();
+        $this->getJson('/api/staff/customers/'.$id.'/history')->assertNotFound();
+    }
+
     private function loginFor(string $email, string $password): string
     {
         $this->app['auth']->forgetGuards();

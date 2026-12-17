@@ -600,7 +600,9 @@ try {
 
   await terminal.getByRole('button', { name: 'Customers', exact: true }).click()
   const customer = `Demo customer ${Date.now()}`
+  const customerEmail = `customer-${Date.now()}@demo.test`
   await terminal.getByLabel('Customer name').fill(customer)
+  await terminal.getByLabel('Email', { exact: true }).fill(customerEmail)
   await terminal.getByRole('button', { name: 'Save customer' }).click()
   const customerCard = terminal.locator('article').filter({ hasText: customer })
   await customerCard.getByLabel('Points to add or subtract').fill('25')
@@ -641,10 +643,20 @@ try {
   const dish = terminal.locator('article').filter({ has: terminal.getByRole('heading', { name: 'Chicken Biryani', exact: true }) })
   await dish.getByRole('button', { name: 'Add dish' }).click()
   await terminal.getByLabel('Coupon code').fill(coupon)
+  await terminal.getByText('Link a customer', { exact: true }).click()
+  await terminal.getByLabel('Customer phone or email', { exact: true }).fill(customerEmail)
+  await terminal.getByRole('button', { name: 'Find customer', exact: true }).click()
+  await terminal.getByText(`Customer: ${customer}`, { exact: true }).waitFor()
   await terminal.getByRole('button', { name: 'Submit order' }).click()
   await terminal.getByText(/Order received/).waitFor()
   const discounted = await staff.request.get(base + '/api/staff/orders', { headers })
-  assert.ok((await discounted.json()).some((order) => order.coupon_code === coupon && order.discount_minor > 0))
+  const linkedOrder = (await discounted.json()).find((order) => order.coupon_code === coupon && order.discount_minor > 0)
+  assert.ok(linkedOrder?.customer_id)
+  await terminal.getByRole('button', { name: 'Customers', exact: true }).click()
+  await customerCard.getByText('Customer history', { exact: true }).click()
+  await customerCard.getByText(new RegExp(linkedOrder.number)).waitFor()
+  console.log('PASS POS links a customer and branch history shows the order')
+  await terminal.getByRole('button', { name: 'POS', exact: true }).click()
   console.log('PASS customer consent and loyalty, expense approval and a branch coupon through counter checkout')
 
   await terminal.getByLabel('Order channel').selectOption('pickup')

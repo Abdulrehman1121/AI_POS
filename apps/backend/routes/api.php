@@ -356,7 +356,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     Route::post('/staff/orders', function (Request $request, OrderService $orders) use ($staff, $lines) {
         $user = $staff($request, 'orders.create');
         $checkout = $request->validate($lines + [
-            'coupon' => 'nullable|alpha_dash:ascii|max:32', 'fulfillment' => 'sometimes|array:channel,name,phone,address,zone_id,expected_fee_minor',
+            'coupon' => 'nullable|alpha_dash:ascii|max:32', 'customer_public_id' => 'sometimes|uuid', 'fulfillment' => 'sometimes|array:channel,name,phone,address,zone_id,expected_fee_minor',
             'fulfillment.channel' => 'required_with:fulfillment|in:pickup,delivery',
             'fulfillment.name' => 'required_with:fulfillment|string|max:120',
             'fulfillment.phone' => 'nullable|required_if:fulfillment.channel,delivery|string|max:32',

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, ApiError, downloadFile, errorMessage, money } from './api'
+import CustomerHistory from './CustomerHistory'
 
 type Customer = { id: number; name: string; email: string | null; phone: string | null; points: number; marketing_consent: boolean | null }
 type Expense = { id: number; description: string; spent_on: string; amount_minor: number; status: string }
@@ -93,6 +94,7 @@ export default function CommercialWorkspace({ page, token, currency, canDraftExp
         <h2>{row.name}</h2>
         <p>{[row.email, row.phone].filter(Boolean).join(' · ')}</p>
         <p>{row.points} points</p>
+        <CustomerHistory id={row.id} token={token} currency={currency} />
         <p>Marketing consent {row.marketing_consent === null ? 'unrecorded' : row.marketing_consent ? 'granted' : 'withdrawn'}</p>
         <button disabled={busy || !!attempt} onClick={() => {
           const granted = !row.marketing_consent

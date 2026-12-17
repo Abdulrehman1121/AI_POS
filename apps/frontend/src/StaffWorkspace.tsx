@@ -109,7 +109,8 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
   const [tablePins, setTablePins] = useState<Record<number, string>>({})
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<Draft>({})
-  const [posAttempt, setPosAttempt] = useState<{ lines: OrderLine[]; key: string; coupon?: string; fulfillment?: Fulfillment }>()
+  const [posCustomer, setPosCustomer] = useState<{ public_id: string; name: string }>()
+  const [posAttempt, setPosAttempt] = useState<{ lines: OrderLine[]; key: string; coupon?: string; fulfillment?: Fulfillment; customerPublicId?: string }>()
   const [coupon, setCoupon] = useState('')
   const [dispatchOptions, setDispatchOptions] = useState<DeliveryOptions>()
   const [fulfillment, setFulfillment] = useState<'pos' | 'pickup' | 'delivery'>('pos')
@@ -351,6 +352,22 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
               {dispatchOptions?.zones.map((zone) => <option key={zone.id} value={zone.id}>{zone.name} · {money(zone.fee_minor, currency)}</option>)}
             </select></label>
           </>}
+          <details>
+            <summary>Link a customer</summary>
+            {posCustomer ? <div className="staff-actions">
+              <p>Customer: {posCustomer.name}</p>
+              <button type="button" disabled={!!posAttempt || busy} onClick={() => setPosCustomer(undefined)}>Remove customer</button>
+            </div> : <form onSubmit={(event) => {
+              event.preventDefault()
+              const contact = new FormData(event.currentTarget).get('contact')
+              void run(async () => {
+                setPosCustomer(await api<{ public_id: string; name: string }>('/staff/pos/customer-lookup', token, { contact }, AbortSignal.timeout(8000)))
+              }, 'Customer linked.')
+            }}>
+              <label>Customer phone or email<input name="contact" type="text" minLength={5} maxLength={255} required disabled={!!posAttempt || busy} /></label>
+              <button disabled={!!posAttempt || busy || stale}>Find customer</button>
+            </form>}
+          </details>
           <label>Coupon code<input value={coupon} maxLength={32} disabled={!!posAttempt} onChange={(event) => setCoupon(event.target.value)} /></label>
           <h3>Estimated subtotal {money(posTotal, currency)}</h3>
           <button className="primary" disabled={!cartLines.length || busy || stale} onClick={() => void run(async () => {
@@ -367,6 +384,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
             const submission = posAttempt ?? {
               key: crypto.randomUUID(),
               coupon: coupon.trim() || undefined,
+              customerPublicId: posCustomer?.public_id,
               fulfillment: details,
               lines: cartLines.map(({ product, ...line }) => {
                 if (!product) throw new Error('Remove unavailable dishes before submitting.')
@@ -377,6 +395,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
             try {
               const response = await api<{ order: Order & { pickup_token?: string } }>('/staff/orders', token, {
                 lines: submission.lines, idempotency_key: submission.key, coupon: submission.coupon, fulfillment: submission.fulfillment,
+                customer_public_id: submission.customerPublicId,
               }, AbortSignal.timeout(8000))
               setNotice(`Order received · ${response.order.number}${response.order.pickup_token ? ` · Pickup code ${response.order.pickup_token}` : ''}`)
               setCart({})
@@ -386,6 +405,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
               setDispatchAddress('')
               setDispatchZone(undefined)
               setCoupon('')
+              setPosCustomer(undefined)
               setPosAttempt(undefined)
             } catch (error) {
               if (error instanceof ApiError && error.status === 422) setPosAttempt(undefined)

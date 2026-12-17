@@ -62,6 +62,33 @@ Route::post('/staff/customers', function (Request $request, AuditLogger $audit) 
         return ['id' => $customer->id];
     });
 });
+Route::post('/staff/pos/customer-lookup', function (Request $request) use ($staff, $customers) {
+    $actor = $staff($request, 'orders.create');
+    $input = $request->validate(['contact' => 'required|string|min:5|max:255']);
+    $contact = trim($input['contact']);
+    $matches = $customers($actor)
+        ->where(fn ($query) => $query->where('phone', $contact)->orWhereRaw('LOWER(email) = ?', [Str::lower($contact)]))
+        ->limit(2)->get(['public_id', 'name']);
+    abort_if($matches->isEmpty(), 404, 'No customer matches that phone or email.');
+    abort_if($matches->count() > 1, 409, 'More than one customer uses this contact. Try their other contact.');
+
+    return $matches->first();
+})->middleware('throttle:30,1,pos-customer-lookup:');
+
+Route::get('/staff/customers/{id}/history', function (Request $request, int $id) use ($staff, $customers, $scope, $businessDay) {
+    $actor = $staff($request, 'customers.manage');
+    $customer = $customers($actor)->findOrFail($id);
+    $account = LoyaltyAccount::query()->where('restaurant_id', $actor->restaurant_id)
+        ->where('customer_id', $customer->id)->first();
+
+    return [
+        'timezone' => $businessDay($actor)->getTimezone()->getName(),
+        'orders' => $scope(Order::class, $actor)->where('customer_id', $customer->id)->latest('id')->limit(20)
+            ->get(['id', 'number', 'status', 'channel', 'total_minor', 'created_at']),
+        'loyalty' => $account ? LoyaltyTransaction::query()->where('restaurant_id', $actor->restaurant_id)
+            ->where('loyalty_account_id', $account->id)->latest('id')->limit(20)->get(['id', 'points', 'reason', 'created_at']) : [],
+    ];
+});
 Route::get('/staff/customers/{id}/export', function (Request $request, int $id, AuditLogger $audit) use ($staff, $customers) {
     $actor = $staff($request, 'customers.manage');
     $staff($request, 'backups.manage');
