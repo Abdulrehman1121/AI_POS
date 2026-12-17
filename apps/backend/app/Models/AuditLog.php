@@ -6,5 +6,7 @@ namespace App\Models;
 
 class AuditLog extends RestaurantModel
 {
+    public const UPDATED_AT = null;
+
     protected $casts = ['context' => 'array'];
 }

@@ -21,6 +21,43 @@ final class PricingService
         private readonly PromotionService $promotions,
     ) {}
 
+    /** @return list<array<string, mixed>> */
+    public function menu(Restaurant $restaurant, int $branchId): array
+    {
+        $moment = now()->timezone($restaurant->timezone ?: 'Asia/Karachi');
+        $branchPrices = ProductBranchPrice::query()->where('branch_id', $branchId)->get()->keyBy('product_id');
+        $products = Product::query()->where('restaurant_id', $restaurant->id)
+            ->where('is_active', true)->where('sold_out', false)
+            ->with(['category', 'translations', 'variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.activeModifiers'])->orderBy('sort')->orderBy('id')->get();
+
+        return $products->filter(function (Product $product) use ($branchPrices, $moment): bool {
+            $category = $product->category;
+
+            return (! $category || ($category->is_active && $this->categoryOpen($category, $moment)))
+                && ($branchPrices->get($product->id)?->is_available ?? true);
+        })->map(function (Product $product) use ($branchPrices): array {
+            $branchPrice = $branchPrices->get($product->id);
+            $unit = $this->unitPrice($product, $branchPrice, null);
+
+            return $product->only(['id', 'restaurant_id', 'category_id', 'name', 'description', 'serves',
+                'cuisine', 'spice_level', 'diet', 'allergens', 'category', 'translations'])
+                + [
+                    'price_minor' => $unit['price'],
+                    'base_price_minor' => (int) ($branchPrice?->price_minor ?? $product->price_minor),
+                    'default_variation_id' => $unit['variation_id'],
+                    'variations' => $product->variations->map(fn ($variation) => $variation->only(['id', 'name', 'price_delta_minor']))->values(),
+                    'modifier_groups' => $product->modifierGroups->map(fn ($group) => [
+                        'id' => $group->id, 'name' => $group->name,
+                        'minimum' => $group->minimumSelections(),
+                        'maximum' => min($group->max_select, $group->activeModifiers->count()),
+                        'options' => $group->activeModifiers->map(fn ($modifier) => $modifier->only(['id', 'name', 'price_delta_minor']))->values(),
+                    ])->values(),
+                    'image_url' => preg_match('#^/menu-assets/[a-z0-9-]+\.(?:webp|jpg|png)$#D', (string) $product->image_path)
+                        ? $product->image_path : null,
+                ];
+        })->values()->all();
+    }
+
     /**
      * @param  list<array<string, mixed>>  $lines
      * @return array<string, mixed>
@@ -96,8 +133,9 @@ final class PricingService
         }
 
         $product = Product::withoutGlobalScopes()
-            ->with(['variations', 'modifierGroups.modifiers', 'category'])
+            ->with(['variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.activeModifiers', 'category'])
             ->where('restaurant_id', $restaurantId)
+            ->whereNull('deleted_at')
             ->whereKey((int) $line['product_id'])
             ->first();
         if (! $product || ! $product->is_active) {
@@ -106,7 +144,7 @@ final class PricingService
         if ($product->sold_out) {
             throw new DomainException($product->name.' is sold out.');
         }
-        if ($product->category && ! $this->categoryOpen($product->category, $moment)) {
+        if ($product->category && (! $product->category->is_active || ! $this->categoryOpen($product->category, $moment))) {
             throw new DomainException($product->name.' is not on the menu at this time.');
         }
 
@@ -118,37 +156,29 @@ final class PricingService
             throw new DomainException($product->name.' is not available at this branch.');
         }
 
-        $unit = $branchPrice?->price_minor ?? $product->price_minor;
-        $variationId = isset($line['variation_id']) ? (int) $line['variation_id'] : null;
-        if ($variationId) {
-            $variation = $product->variations->firstWhere('id', $variationId);
-            if (! $variation) {
-                throw new DomainException('Selected variation does not belong to '.$product->name.'.');
-            }
-            $unit += (int) $variation->price_delta_minor;
-        } elseif ($product->variations->isNotEmpty()) {
-            $default = $product->variations->firstWhere('is_default', true) ?? $product->variations->first();
-            $variationId = $default->id;
-            $unit += (int) $default->price_delta_minor;
-        }
-        $unit = max(0, $unit);
+        $unit = $this->unitPrice($product, $branchPrice, isset($line['variation_id']) ? (int) $line['variation_id'] : null);
+        $variationId = $unit['variation_id'];
+        $variationName = $unit['variation_name'];
+        $unit = $unit['price'];
 
         $modifierIds = array_map('intval', $line['modifier_ids'] ?? []);
+        if (count(array_unique($modifierIds)) !== count($modifierIds)) {
+            throw new DomainException('Choose each customization only once per dish.');
+        }
         $selected = [];
         $groups = $product->modifierGroups;
         if ($groups->isNotEmpty()) {
-            $modifiers = Modifier::query()->whereIn('id', $modifierIds)->get()->keyBy('id');
+            $modifiers = $groups->flatMap->activeModifiers->keyBy('id');
             foreach ($modifierIds as $modifierId) {
                 $modifier = $modifiers->get($modifierId);
-                $group = $groups->first(fn ($group) => $group->modifiers->contains('id', $modifierId));
-                if (! $modifier || ! $group) {
+                if (! $modifier) {
                     throw new DomainException('A customization is not valid for '.$product->name.'.');
                 }
                 $selected[] = $modifier;
             }
             foreach ($groups as $group) {
                 $count = collect($selected)->where('modifier_group_id', $group->id)->count();
-                $min = $group->selection === 'required' ? max(1, (int) $group->min_select) : (int) $group->min_select;
+                $min = $group->minimumSelections();
                 $max = max($min, (int) $group->max_select);
                 if ($count < $min || $count > $max) {
                     throw new DomainException('Choose the required options for '.$product->name.' ('.$group->name.').');
@@ -160,6 +190,10 @@ final class PricingService
 
         $modsPerUnit = array_sum(array_map(fn (Modifier $modifier) => (int) $modifier->price_delta_minor, $selected));
         $each = max(0, $unit + $modsPerUnit);
+        if (isset($line['expected_unit_price_minor']) && (int) $line['expected_unit_price_minor'] !== $each) {
+            throw new DomainException('The price of '.$product->name.' has changed. Review the updated menu before ordering.');
+        }
+        $course = $line['course'] ?? 'now';
         $recipe = $product->recipes()->where('is_current', true)->first();
 
         return [
@@ -168,15 +202,15 @@ final class PricingService
             'variation_id' => $variationId,
             'recipe_id' => $recipe?->id,
             'recipe_version' => $recipe?->version,
-            'name' => $product->name,
+            'name' => $variationName ? $product->name.' · '.$variationName : $product->name,
             'qty' => $qty,
             'unit_price_minor' => $unit,
             'modifiers_total_minor' => $modsPerUnit * $qty,
             'line_total_minor' => $each * $qty,
             'each_minor' => $each,
             'note' => isset($line['note']) ? mb_substr((string) $line['note'], 0, 500) : null,
-            'course' => in_array(($line['course'] ?? 'now'), ['now', 'next', 'hold'], true) ? $line['course'] : 'now',
-            'station_id' => $product->station_id,
+            'course' => in_array($course, ['now', 'next', 'hold'], true) ? $course : 'now',
+            'station_id' => $branchPrice?->station_id ?? $product->station_id,
             'prep_minutes' => $product->prep_minutes,
             'sort' => $index,
             'modifiers' => array_map(fn (Modifier $modifier) => [
@@ -187,6 +221,21 @@ final class PricingService
                 'ingredient_qty_base' => (int) $modifier->ingredient_qty_base,
             ], $selected),
         ];
+    }
+
+    /** @return array{price: int, variation_id: ?int, variation_name: ?string} */
+    private function unitPrice(Product $product, ?ProductBranchPrice $branchPrice, ?int $variationId): array
+    {
+        $base = (int) ($branchPrice?->price_minor ?? $product->price_minor);
+        $variations = $product->variations->sortBy([['sort', 'asc'], ['id', 'asc']]);
+        $variation = $variationId
+            ? $variations->firstWhere('id', $variationId)
+            : ($variations->firstWhere('is_default', true) ?? $variations->first());
+        if ($variationId && ! $variation) {
+            throw new DomainException('Selected variation does not belong to '.$product->name.'.');
+        }
+
+        return ['price' => max(0, $base + (int) $variation?->price_delta_minor), 'variation_id' => $variation?->id, 'variation_name' => $variation?->name];
     }
 
     private function categoryOpen(MenuCategory $category, CarbonInterface $moment): bool
@@ -200,12 +249,12 @@ final class PricingService
         $from = $from ? (string) $from : null;
         $until = $until ? (string) $until : null;
         if ($from && $until && $from > $until) {
-            return $current >= $from || $current <= $until;
+            return $current >= $from || $current < $until;
         }
         if ($from && $current < $from) {
             return false;
         }
-        if ($until && $current > $until) {
+        if ($until && $current >= $until) {
             return false;
         }
 

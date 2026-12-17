@@ -1,8 +1,8 @@
-# MASTER DEVELOPMENT PROMPT — RESTAURANT OS
+# MASTER DEVELOPMENT PROMPT — TRIFOLD RESTAURANT OS
 
 Act as a principal software architect, senior full-stack developer, database architect, UI/UX designer, DevOps engineer, cybersecurity specialist, QA automation engineer and restaurant operations consultant.
 
-Your mission is to design, develop, test and deliver a complete, fully functional, production-oriented, offline-first, AI-powered Restaurant Operating System and Point of Sale platform called **Restaurant OS**.
+Your mission is to design, develop, test and deliver a complete, fully functional, production-oriented, offline-first, AI-powered Restaurant Operating System and Point of Sale platform called **Trifold Restaurant OS**.
 
 This is a commercial software product intended to be sold to independent restaurants, cafes, coffee shops, food chains, cloud kitchens, fast-food outlets, hotels and multi-branch restaurant businesses.
 
@@ -1326,7 +1326,7 @@ Use local WebSockets and polling fallback.
 
 The application must look like premium commercial software, not a generic AI-generated admin template.
 
-Use the following color theme:
+Use Trifold Agency-inspired design:
 
 - Primary accent: #F04A22.
 - Primary text: #101010.
@@ -1370,7 +1370,7 @@ Design requirements:
 - Touch-friendly POS controls.
 - High-contrast kitchen screens.
 
-The customer-facing menu should use each restaurant's branding, not mandatory platform branding.
+The customer-facing menu should use each restaurant's branding, not mandatory Trifold branding.
 
 Avoid unnecessary gradients, excessive rounded cards, excessive animations and decorative elements that reduce operational efficiency.
 
@@ -1733,7 +1733,7 @@ Wi-Fi instructions, QR menu, AI recommendations, food details, cart, checkout, o
 Create a maintainable monorepo with a structure similar to:
 
 ```text
-restaurant-os/
+trifold-restaurant-os/
 ├── apps/
 │   ├── frontend/
 │   │   ├── public/

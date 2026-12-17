@@ -1,0 +1,11 @@
+{
+  "name": "Trifold Restaurant OS",
+  "short_name": "Trifold",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FCF8EF",
+  "theme_color": "#F04A22",
+  "icons": [
+    { "src": "/trifold.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,11 @@
+services:
+  backend:
+    environment:
+      APP_ENV: local
+      SESSION_SECURE_COOKIE: 'false'
+      RESTAURANT_DEMO_PASSWORD: ${RESTAURANT_DEMO_PASSWORD:?Set a local demo password}
+  web:
+    ports: !override
+      - '127.0.0.1:${DEMO_PORT:-3000}:8080'
+    volumes: !override
+      - './infrastructure/nginx/demo.conf:/etc/nginx/conf.d/default.conf:ro'

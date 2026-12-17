@@ -21,6 +21,7 @@ final class PermissionCatalog
             'kitchen.update' => ['Kitchen', 'Update preparation status'],
             'payments.record' => ['Payments', 'Record payments'],
             'payments.verify' => ['Payments', 'Verify manually recorded digital payments'],
+            'registers.review' => ['Payments', 'Review closed register variances'],
             'payments.refund' => ['Payments', 'Refund or void payments'],
             'tables.manage' => ['Tables', 'Edit floors and tables'],
             'tables.session' => ['Tables', 'Open, transfer and close table sessions'],
@@ -33,6 +34,7 @@ final class PermissionCatalog
             'expenses.approve' => ['Finance', 'Approve expenses'],
             'customers.manage' => ['CRM', 'Manage customers and loyalty'],
             'promotions.manage' => ['Marketing', 'Manage promotions'],
+            'attendance.self' => ['Staff', 'Record personal attendance'],
             'staff.manage' => ['Staff', 'Manage staff, roles and attendance'],
             'reports.view' => ['Reports', 'View reports'],
             'settings.manage' => ['Settings', 'Manage restaurant settings'],
@@ -60,7 +62,7 @@ final class PermissionCatalog
         $restaurant = array_values(array_filter($all, fn (string $slug) => $slug !== 'platform.manage'));
         $manager = array_values(array_filter($restaurant, fn (string $slug) => ! in_array($slug, ['backups.manage'], true)));
 
-        return [
+        $roles = [
             'platform_admin' => $all,
             'owner' => $restaurant,
             'general_manager' => $restaurant,
@@ -72,12 +74,19 @@ final class PermissionCatalog
             'kitchen_staff' => ['kitchen.view', 'kitchen.update', 'orders.view'],
             'inventory_manager' => ['dashboard.view', 'inventory.manage', 'menu.manage', 'reports.view'],
             'purchasing_manager' => ['dashboard.view', 'purchases.manage', 'inventory.manage', 'expenses.manage', 'reports.view'],
-            'accountant' => ['dashboard.view', 'reports.view', 'expenses.manage', 'expenses.approve', 'payments.refund', 'audit.view', 'insights.view'],
+            'accountant' => ['dashboard.view', 'reports.view', 'expenses.manage', 'expenses.approve', 'payments.refund', 'registers.review', 'audit.view', 'insights.view'],
             'delivery_staff' => ['delivery.manage', 'orders.view', 'orders.serve'],
             'cleaning_staff' => ['service.manage', 'tables.session'],
             'marketing_manager' => ['promotions.manage', 'customers.manage', 'feedback.manage', 'reports.view', 'insights.view'],
             'support_operator' => ['platform.manage'],
             'customer' => [],
         ];
+        foreach ($roles as $role => &$permissions) {
+            if (! in_array($role, ['customer', 'support_operator'], true) && ! in_array('attendance.self', $permissions, true)) {
+                $permissions[] = 'attendance.self';
+            }
+        }
+
+        return $roles;
     }
 }

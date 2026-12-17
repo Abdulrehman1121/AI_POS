@@ -3,3 +3,5 @@ certs/
 backups/
 **/node_modules/
 **/vendor/
+
+.env.demo

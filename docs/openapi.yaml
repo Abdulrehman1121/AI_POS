@@ -1,0 +1,212 @@
+openapi: 3.1.0
+info:
+  title: Trifold Restaurant OS Edge API
+  version: 0.9.6-dev
+  description: Guest ordering and cashier settlement. See API.md for the operational route index.
+servers:
+  - url: /api
+paths:
+  /menu/{qr}:
+    parameters:
+      - $ref: '#/components/parameters/TableQr'
+    get:
+      operationId: getTableMenu
+      responses:
+        '200':
+          description: Table identity, restaurant identity and branch-priced product catalog.
+        '404':
+          $ref: '#/components/responses/Failure'
+  /menu/{qr}/join:
+    parameters:
+      - $ref: '#/components/parameters/TableQr'
+    post:
+      operationId: joinTable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin:
+                  type: string
+                  pattern: '^[0-9]{4}$'
+      responses:
+        '200':
+          description: Guest bearer token scoped to one table session and device.
+        '422':
+          $ref: '#/components/responses/Failure'
+        '429':
+          $ref: '#/components/responses/Failure'
+  /guest/orders:
+    get:
+      operationId: listGuestOrders
+      security:
+        - guestToken: []
+      responses:
+        '200':
+          description: Orders belonging to the authenticated table session.
+        '401':
+          $ref: '#/components/responses/Failure'
+    post:
+      operationId: submitGuestOrder
+      security:
+        - guestToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines, idempotency_key]
+              properties:
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 40
+                  items:
+                    $ref: '#/components/schemas/OrderLine'
+                idempotency_key:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The acknowledged database order, plus a replay indicator.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order, replay]
+                properties:
+                  order:
+                    type: object
+                    required: [id, number, status]
+                    properties:
+                      id:
+                        type: integer
+                      number:
+                        type: string
+                      status:
+                        type: string
+                  replay:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /staff/invoices/{id}/pay:
+    parameters:
+      - $ref: '#/components/parameters/RecordId'
+    post:
+      operationId: recordPayment
+      security:
+        - staffToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [method, amount_minor, idempotency_key]
+              properties:
+                method:
+                  enum: [cash, card, raast, bank, wallet]
+                amount_minor:
+                  type: integer
+                  minimum: 1
+                  maximum: 99999999
+                tendered_minor:
+                  type: integer
+                  minimum: 1
+                  maximum: 99999999
+                  description: Required for cash.
+                reference:
+                  type: string
+                  maxLength: 64
+                  description: Required for digital payments.
+                idempotency_key:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Recorded payment. Digital payments require manual verification.
+        '403':
+          $ref: '#/components/responses/Failure'
+        '409':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+  /staff/payments/{id}/verify:
+    parameters:
+      - $ref: '#/components/parameters/RecordId'
+    post:
+      operationId: verifyPayment
+      security:
+        - staffToken: []
+      responses:
+        '200':
+          description: Verified payment record.
+        '403':
+          $ref: '#/components/responses/Failure'
+        '422':
+          $ref: '#/components/responses/Failure'
+components:
+  securitySchemes:
+    guestToken:
+      type: http
+      scheme: bearer
+    staffToken:
+      type: http
+      scheme: bearer
+  parameters:
+    TableQr:
+      name: qr
+      in: path
+      required: true
+      schema:
+        type: string
+    RecordId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+  schemas:
+    OrderLine:
+      type: object
+      additionalProperties: false
+      required: [product_id, qty]
+      properties:
+        product_id:
+          type: integer
+          minimum: 1
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 50
+        note:
+          type: [string, 'null']
+          maxLength: 500
+        expected_unit_price_minor:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+  responses:
+    Failure:
+      description: The edge refused or could not complete the request.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message:
+                type: string
+              errors:
+                type: object
+                additionalProperties:
+                  type: array
+                  items:
+                    type: string

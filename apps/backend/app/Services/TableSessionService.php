@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\AuditLog;
+use App\Models\Branch;
 use App\Models\DiningTable;
 use App\Models\Invoice;
 use App\Models\JoinRequest;
 use App\Models\Order;
+use App\Models\Reservation;
+use App\Models\Restaurant;
+use App\Models\ServiceRequest;
 use App\Models\SessionDevice;
 use App\Models\TableSession;
 use App\Support\DomainException;
@@ -25,9 +30,9 @@ final class TableSessionService
     ) {}
 
     /** @return array{session: TableSession, token: string, pin: string} */
-    public function open(DiningTable $table, ?int $userId, int $guests = 1, bool $staff = false): array
+    public function open(DiningTable $table, ?int $userId, int $guests = 1, bool $staff = false, ?int $reservationId = null): array
     {
-        return DB::transaction(function () use ($table, $userId, $guests, $staff) {
+        return DB::transaction(function () use ($table, $userId, $guests, $staff, $reservationId) {
             $locked = DiningTable::withoutGlobalScopes()->whereKey($table->id)->lockForUpdate()->firstOrFail();
             $open = TableSession::withoutGlobalScopes()
                 ->where('dining_table_id', $locked->id)
@@ -40,8 +45,14 @@ final class TableSessionService
             if (! $staff && ! $this->settings->get('allow_guest_session', (int) $locked->restaurant_id, (int) $locked->branch_id)) {
                 throw new DomainException('Ask a member of staff to open this table.', 403);
             }
-            if ($locked->occupancy === 'out_of_service') {
-                throw new DomainException('This table is out of service.');
+            if (! in_array($locked->occupancy, ['available', 'reserved'], true)) {
+                throw new DomainException('This table is not ready to seat.');
+            }
+
+            $booking = Reservation::query()->where('dining_table_id', $locked->id)->where('status', 'booked')
+                ->where('starts_at', '<=', now()->addMinutes(15))->where('ends_at', '>', now());
+            if ($reservationId === null && $booking->exists()) {
+                throw new DomainException('This table is held for a reservation.', 409);
             }
 
             $pin = (string) random_int(1000, 9999);
@@ -65,19 +76,46 @@ final class TableSessionService
             $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.opened', 'table_session', (int) $session->id);
 
             return ['session' => $session, 'token' => $token, 'pin' => $pin];
-        });
+        }, 3);
+    }
+
+    public function renewAccess(DiningTable $table, int $userId): string
+    {
+        return DB::transaction(function () use ($table, $userId) {
+            $session = TableSession::withoutGlobalScopes()->where('dining_table_id', $table->id)
+                ->where('status', 'open')->lockForUpdate()->firstOrFail();
+            do {
+                $pin = (string) random_int(1000, 9999);
+            } while ($session->pin_hash && Hash::check($pin, $session->pin_hash));
+            $minutes = max(15, (int) $this->settings->get('session_minutes', (int) $table->restaurant_id, (int) $table->branch_id));
+            $session->update([
+                'pin_hash' => Hash::make($pin), 'pin_attempts' => 0, 'pin_locked_until' => null,
+                'expires_at' => now()->addMinutes($minutes),
+            ]);
+            $this->audit->log((int) $table->restaurant_id, $userId, 'table.session.renewed', 'table_session', (int) $session->id);
+
+            return $pin;
+        }, 3);
     }
 
     /** @return array{session: TableSession, token: string} */
     public function join(DiningTable $table, string $pin): array
     {
-        return DB::transaction(function () use ($table, $pin) {
+        $result = DB::transaction(function () use ($table, $pin) {
             $session = $this->lockOpen($table);
-            $this->assertPin($session, $pin);
-            $token = $this->issueDevice($session, 'Guest');
+            try {
+                $this->assertPin($session, $pin);
+            } catch (DomainException $exception) {
+                return $exception;
+            }
 
-            return ['session' => $session, 'token' => $token];
+            return ['session' => $session, 'token' => $this->issueDevice($session, 'Guest')];
         });
+        if ($result instanceof DomainException) {
+            throw $result;
+        }
+
+        return $result;
     }
 
     /** @return array{request_id: int, poll_secret: string} */
@@ -161,19 +199,78 @@ final class TableSessionService
         if ($session->expires_at && $session->expires_at->isPast()) {
             throw new DomainException('This table session has expired.', 401);
         }
+        $table = DiningTable::withoutGlobalScopes()->findOrFail($session->dining_table_id);
+        if ($table->qr_revoked || ! $this->isTableActive($table)) {
+            throw new DomainException('Table ordering is unavailable.', 403);
+        }
         $device->last_seen_at = now();
         $device->save();
-        $table = DiningTable::withoutGlobalScopes()->findOrFail($session->dining_table_id);
 
         return ['device' => $device, 'session' => $session, 'table' => $table];
     }
 
-    public function close(TableSession $session, ?int $userId, bool $force = false): void
+    public function isTableActive(DiningTable $table): bool
     {
-        DB::transaction(function () use ($session, $userId, $force) {
+        return Branch::query()->whereKey($table->branch_id)->where('restaurant_id', $table->restaurant_id)
+            ->where('is_active', true)->exists()
+            && Restaurant::query()->whereKey($table->restaurant_id)->where('status', 'active')->exists();
+    }
+
+    public function transfer(TableSession $session, DiningTable $source, DiningTable $destination, int $userId, string $requestId): void
+    {
+        DB::transaction(function () use ($session, $source, $destination, $userId, $requestId) {
+            $locked = TableSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            $prior = AuditLog::query()->where('restaurant_id', $locked->restaurant_id)
+                ->where('subject_type', 'table_session')->where('subject_id', $locked->id)
+                ->where('action', 'table.session.transferred')->where('context->request_id', $requestId)->first();
+            if ($prior) {
+                if ((int) $prior->context['from_table_id'] !== $source->id || (int) $prior->context['to_table_id'] !== $destination->id) {
+                    throw new DomainException('This transfer was already submitted with different tables.', 409);
+                }
+
+                return;
+            }
+            if ($locked->status !== 'open' || $locked->expires_at?->isPast()) {
+                throw new DomainException('Only a current table session can be moved.', 409);
+            }
+            if ((int) $locked->dining_table_id !== $source->id) {
+                throw new DomainException('This party has already moved. Refresh the tables.', 409);
+            }
+            $orders = Order::query()->where('table_session_id', $locked->id)->orderBy('id')->lockForUpdate()->pluck('id');
+            $tables = DiningTable::query()->whereIn('id', [$source->id, $destination->id])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $from = $tables->get($source->id);
+            $to = $tables->get($destination->id);
+            if (! $from || ! $to || (int) $to->branch_id !== (int) $locked->branch_id
+                || (int) $from->branch_id !== (int) $locked->branch_id) {
+                throw new DomainException('Choose a table in this branch.', 404);
+            }
+            $seatHeld = Reservation::query()->where('dining_table_id', $to->id)->where('status', 'booked')
+                ->where('starts_at', '<=', now()->addMinutes(15))->where('ends_at', '>', now())->exists();
+            $occupied = TableSession::query()->where('dining_table_id', $to->id)->where('status', 'open')->exists();
+            if ($to->occupancy !== 'available' || $to->qr_revoked || $occupied || $seatHeld || $to->capacity < $locked->guest_count) {
+                throw new DomainException('Choose an available table with an active QR and enough seats.');
+            }
+
+            $locked->update(['dining_table_id' => $to->id]);
+            Order::query()->whereIn('id', $orders)->update(['dining_table_id' => $to->id]);
+            ServiceRequest::query()->where('table_session_id', $locked->id)
+                ->whereIn('status', ['open', 'accepted'])->update(['dining_table_id' => $to->id]);
+            $from->update(['occupancy' => 'cleaning', 'order_state' => 'none', 'payment_state' => 'none']);
+            $this->tables->sync((int) $to->id);
+            $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.transferred', 'table_session', (int) $locked->id,
+                ['from_table_id' => $from->id, 'to_table_id' => $to->id, 'request_id' => $requestId]);
+        }, 3);
+    }
+
+    public function close(TableSession $session, ?int $userId, bool $force = false, ?int $expectedTable = null): void
+    {
+        DB::transaction(function () use ($session, $userId, $force, $expectedTable) {
             $locked = TableSession::withoutGlobalScopes()->whereKey($session->id)->lockForUpdate()->firstOrFail();
             if ($locked->status !== 'open') {
                 throw new DomainException('Session is already closed.');
+            }
+            if ($expectedTable !== null && (int) $locked->dining_table_id !== $expectedTable) {
+                throw new DomainException('This party has already moved. Refresh the tables.', 409);
             }
             $orderIds = Order::withoutGlobalScopes()->where('table_session_id', $locked->id)->pluck('id');
             $due = Invoice::withoutGlobalScopes()
@@ -204,13 +301,17 @@ final class TableSessionService
 
     public function markAvailable(DiningTable $table): void
     {
-        if (TableSession::withoutGlobalScopes()->where('dining_table_id', $table->id)->where('status', 'open')->exists()) {
-            throw new DomainException('Close the active session before freeing this table.');
-        }
-        $table->occupancy = 'available';
-        $table->order_state = 'none';
-        $table->payment_state = 'none';
-        $table->save();
+        DB::transaction(function () use ($table): void {
+            $locked = DiningTable::withoutGlobalScopes()->whereKey($table->id)->lockForUpdate()->firstOrFail();
+            if ($locked->occupancy !== 'cleaning'
+                || TableSession::withoutGlobalScopes()->where('dining_table_id', $locked->id)->where('status', 'open')->exists()) {
+                throw new DomainException('Only a table being cleaned without an open session can be made available.');
+            }
+            $locked->occupancy = 'available';
+            $locked->order_state = 'none';
+            $locked->payment_state = 'none';
+            $locked->save();
+        });
     }
 
     private function lockOpen(DiningTable $table): TableSession

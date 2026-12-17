@@ -1,30 +1,48 @@
-# Restaurant OS — development increment 0.9.1-dev
-Continuation of the supplied Laravel/React repository. Not production-ready. See IMPLEMENTATION_STATUS.md, TASKS.md and docs/validation/ before deployment.
+# Trifold Restaurant OS
 
-## Local development (two terminals)
-Prerequisites: PHP compatible with composer.lock (including PDO SQLite or MySQL, mbstring, DOM, XML, XMLWriter, curl, GD as dependencies require), Composer, a supported Node release compatible with the lockfile, npm. Install platform-native dependencies, not the Windows node_modules supplied in the input archive.
+Version **0.9.6-dev**. The edge workflow supports table QR ordering, an offline guest cart and queue, kitchen and service operations, equal invoice splits, cash and manual digital payments, register reconciliation, feedback, and waitlist seating. See [implementation status](IMPLEMENTATION_STATUS.md) and the [readiness report](PRODUCTION_READINESS.md) for release scope and verification.
 
-Terminal 1 (Linux/macOS shell):
+## Local demo
+
+On Linux, macOS, or Windows with WSL, install Docker Desktop or Docker Engine with Compose 2.24.4 or newer, then run:
+
+```sh
+sh scripts/install/demo.sh
+```
+
+Open **http://localhost:3000/** on that machine. Sign in as `owner1@demo.test` with the `RESTAURANT_DEMO_PASSWORD` generated in `.env.demo`. The other demo restaurants use `owner2@demo.test` and `owner3@demo.test`. The script uses the isolated `trifold-demo` Compose project and preserves its database across restarts.
+
+Open **Tables** and start a table session. Use **Customer menu** and the displayed PIN to join. For cash testing, open **Registers** before taking cash. The [staff guide](docs/STAFF_GUIDE.md) walks through a full shift.
+
+## Native development
+
+Use PHP 8.4 or newer as required by `composer.lock`, Composer, PDO SQLite or MySQL, and Node 22.16 or newer. Run in two terminals:
+
 ```sh
 cd apps/backend
 composer install
 cp .env.example .env
 php artisan key:generate
 touch database/database.sqlite
-# Configure DB_CONNECTION=sqlite, remove other DB_* overrides if needed.
-php artisan migrate
-RESTAURANT_DEMO_PASSWORD='choose-a-long-unique-demo-password' php artisan db:seed --class=RestaurantDemoSeeder
+export RESTAURANT_DEMO_PASSWORD='choose-a-unique-demo-password'
+php artisan migrate --seed --seeder=RestaurantDemoSeeder
 php artisan serve --host=127.0.0.1 --port=8000
 ```
-Terminal 2:
+
 ```sh
 cd apps/frontend
 npm ci
 npm run dev
 ```
-Open http://localhost:5173. Demo accounts: owner1@demo.test, owner2@demo.test, owner3@demo.test with the password you supplied. In Tables, open a session and use the displayed PIN with the customer menu link. This is development HTTP, not a secure restaurant deployment. No real customer or financial data should be entered. `crypto.randomUUID()` requires a secure context (localhost or trusted HTTPS). For LAN testing use trusted HTTPS and an appropriate reverse proxy. The Vite proxy expects the PHP server on the same host.
 
-Do not expose the dev server publicly. No payment gateway is included. Payment API is not a full cashier workflow. Do not use for actual settlements.
+Open **http://localhost:5173/** for development. Set the backend's `APP_URL` to the browser origin if you intend to export QR codes. To exercise the production service worker locally, run `npm run build && npm run preview -- --host 127.0.0.1 --port 3000 --strictPort` from the frontend folder.
 
-## Checks
-`php tests/unit/money.php` from repository root; `php artisan route:list --path=api` and `php vendor/bin/phpunit` from backend; `npm run build` from frontend. Actual results from this environment are in docs/validation.
+- [Architecture and ER diagram](ARCHITECTURE.md)
+- [LAN deployment and backup](docs/DEPLOYMENT.md)
+- [Edge API reference](docs/API.md)
+- [Testing](docs/TESTING.md)
+- [Security review](SECURITY.md)
+
+### Optional SQLite demo snapshot
+
+The standalone demo database uses synthetic catalog data and ships without active orders, sessions, or payments. For a fresh native demo, copy it to a new SQLite file and set the backend's `DB_DATABASE` to that absolute path. Use `owner1@demo.test` with the **snapshot-only** password `trifold-sqlite-demo-096`. Keep the snapshot out of production deployments.

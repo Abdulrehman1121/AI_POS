@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Branch;
+use App\Models\DeliveryZone;
 use App\Models\IdempotencyRecord;
 use App\Models\KitchenStation;
 use App\Models\KitchenTicket;
@@ -101,14 +102,31 @@ final class OrderService
                     throw new DomainException('Unknown order channel.');
                 }
 
+                $fulfillment = $input['fulfillment_details'] ?? null;
+                $zone = null;
+                if ($fulfillment) {
+                    if (! Branch::query()->whereKey($branchId)->where('restaurant_id', $restaurantId)->where('accepts_remote_orders', true)->exists()) {
+                        throw new DomainException('Pickup and delivery are disabled for this branch.');
+                    }
+                    if ($channel === 'delivery') {
+                        $zone = DeliveryZone::query()->where('restaurant_id', $restaurantId)->where('branch_id', $branchId)
+                            ->where('is_active', true)->findOrFail($fulfillment['zone_id']);
+                        if ((int) $zone->fee_minor !== (int) $fulfillment['expected_fee_minor']) {
+                            throw new DomainException('The delivery fee has changed. Review the selected zone.');
+                        }
+                    }
+                }
                 $quote = $this->pricing->quote(
                     $restaurantId,
                     $branchId,
                     $lines,
                     isset($input['coupon']) ? (string) $input['coupon'] : null,
                     isset($input['customer_id']) ? (int) $input['customer_id'] : null,
-                    (int) ($input['delivery_fee_minor'] ?? 0),
+                    (int) ($zone?->fee_minor ?? $input['delivery_fee_minor'] ?? 0),
                 );
+                if ($zone && $quote['subtotal_minor'] < $zone->min_order_minor) {
+                    throw new DomainException('The order is below this delivery zone’s minimum.');
+                }
                 $this->consumePromotions($quote['promotion_ids']);
 
                 $hold = (bool) ($input['hold'] ?? false);
@@ -144,7 +162,8 @@ final class OrderService
                     'idempotency_key' => $key,
                     'priority' => ($input['priority'] ?? 'normal') === 'rush' ? 'rush' : 'normal',
                     'scheduled_for' => $scheduled ? $input['scheduled_for'] : null,
-                    'delivery_area' => $input['delivery_area'] ?? null,
+                    'delivery_area' => $zone?->name ?? $input['delivery_area'] ?? null,
+                    'fulfillment_details' => $fulfillment ? collect($fulfillment)->only(['name', 'phone', 'address'])->all() : null,
                     'delivery_fee_minor' => $quote['delivery_fee_minor'],
                     'pickup_token' => in_array($channel, ['pickup', 'takeaway'], true) ? strtoupper(Str::random(4)) : null,
                     'placed_by' => $actor?->id,
@@ -209,7 +228,7 @@ final class OrderService
                 }
 
                 return ['order' => $order->fresh(['items.modifiers']), 'replay' => false];
-            });
+            }, 3);
         } catch (UniqueConstraintViolationException) {
             if ($key) {
                 $existing = $this->findIdempotency($restaurantId, $key);
@@ -222,12 +241,15 @@ final class OrderService
     }
 
     /** @param  list<int>  $itemIds */
-    public function transition(Order $order, string $to, array $itemIds = [], ?User $actor = null, bool $restoreStock = false): Order
+    public function transition(Order $order, string $to, array $itemIds = [], ?User $actor = null, bool $restoreStock = false, ?string $restoreReason = null): Order
     {
-        return DB::transaction(function () use ($order, $to, $itemIds, $actor, $restoreStock) {
+        return DB::transaction(function () use ($order, $to, $itemIds, $actor, $restoreStock, $restoreReason) {
             $locked = Order::withoutGlobalScopes()->whereKey($order->id)->lockForUpdate()->firstOrFail();
             if ($locked->status === 'completed') {
                 throw new DomainException('A completed order cannot change status. Use a refund.');
+            }
+            if ($restoreReason !== null && $locked->invoices()->where('status', '!=', 'void')->exists()) {
+                throw new DomainException('Resolve the invoice before cancelling this order with a stock return.');
             }
             $items = OrderItem::withoutGlobalScopes()->where('order_id', $locked->id)->lockForUpdate()->get();
             if ($itemIds !== []) {
@@ -246,6 +268,8 @@ final class OrderService
                 if ($to === 'cancelled') {
                     if ($item->deducted_at && $restoreStock) {
                         $this->inventory->restoreOrderItem($item);
+                        $this->audit->log((int) $locked->restaurant_id, $actor?->id, 'order.stock_restored', 'order_item', (int) $item->id,
+                            ['reason' => $restoreReason]);
                     } elseif ($item->deducted_at) {
                         $this->inventory->acknowledgeWaste($item);
                     }
@@ -256,9 +280,10 @@ final class OrderService
                     }
                 }
             }
+            $previousStatus = $locked->status;
             $this->rollup($locked, $actor?->id);
             $this->refreshTickets($locked);
-            if ($to === 'ready') {
+            if ($locked->status === 'ready' && $previousStatus !== 'ready') {
                 $this->notifications->send((int) $locked->restaurant_id, (int) $locked->branch_id, 'order.ready', 'Order '.$locked->number.' is ready', null, 'info', 'waiter', ['order_id' => $locked->id]);
             }
             if ($locked->dining_table_id) {
@@ -282,6 +307,13 @@ final class OrderService
             $active->every(fn (OrderItem $item) => $item->status === 'held') => 'held',
             default => $order->status,
         };
+        if ($next === 'served') {
+            $invoices = $order->invoices()->where('status', '!=', 'void')->get();
+            if ($invoices->isNotEmpty() && $invoices->every(fn ($invoice) => $invoice->status === 'paid')) {
+                $next = 'completed';
+            }
+        }
+
         if ($next !== $order->status) {
             $from = $order->status;
             $order->status = $next;
@@ -305,20 +337,18 @@ final class OrderService
 
     private function routeKitchen(Order $order): void
     {
-        $default = KitchenStation::withoutGlobalScopes()
-            ->where('branch_id', $order->branch_id)
-            ->where('is_active', true)
-            ->orderBy('sort')
-            ->first();
+        $stations = KitchenStation::withoutGlobalScopes()
+            ->where('branch_id', $order->branch_id)->where('restaurant_id', $order->restaurant_id)
+            ->where('is_active', true)->orderBy('sort')->orderBy('id')->pluck('id');
         $items = OrderItem::withoutGlobalScopes()->where('order_id', $order->id)->where('status', 'pending')->get();
         foreach ($items as $item) {
-            $stationId = $item->station_id ?: $default?->id;
-            if (! $stationId) {
-                continue;
-            }
-            if (! $item->station_id) {
+            $stationId = $stations->contains($item->station_id) ? $item->station_id : $stations->first();
+            if ($item->station_id !== $stationId) {
                 $item->station_id = $stationId;
                 $item->save();
+            }
+            if (! $stationId) {
+                continue;
             }
             $ticket = KitchenTicket::withoutGlobalScopes()->firstOrCreate(
                 ['order_id' => $order->id, 'station_id' => $stationId],
@@ -422,6 +452,6 @@ final class OrderService
             'coupon' => $input['coupon'] ?? null,
             'hold' => (bool) ($input['hold'] ?? false),
             'delivery_fee_minor' => (int) ($input['delivery_fee_minor'] ?? 0),
-        ]));
+        ] + (isset($input['fulfillment_details']) ? ['fulfillment' => $input['fulfillment_details']] : [])));
     }
 }
