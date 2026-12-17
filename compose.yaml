@@ -55,6 +55,16 @@ services:
       db: {condition: service_healthy}
     volumes: [app_storage:/app/storage]
     restart: unless-stopped
+  scheduler:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/backend.Dockerfile
+    environment: *app_env
+    profiles: ["scheduler"]
+    command: [php, artisan, schedule:work, --no-interaction]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
   printer-worker:
     build:
       context: .

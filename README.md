@@ -1,6 +1,6 @@
 # Trifold Restaurant OS
 
-Version **0.9.5-dev**. The edge workflow supports table QR ordering, an offline guest cart and queue, kitchen and service operations, equal invoice splits, cash and manual digital payments, register reconciliation, feedback, and waitlist seating. See [implementation status](IMPLEMENTATION_STATUS.md) and the [readiness report](PRODUCTION_READINESS.md) for release scope and verification.
+Version **0.9.6-dev**. The edge workflow supports table QR ordering, an offline guest cart and queue, kitchen and service operations, equal invoice splits, cash and manual digital payments, register reconciliation, feedback, and waitlist seating. See [implementation status](IMPLEMENTATION_STATUS.md) and the [readiness report](PRODUCTION_READINESS.md) for release scope and verification.
 
 ## Local demo
 
@@ -45,4 +45,4 @@ Open **http://localhost:5173/** for development. Set the backend's `APP_URL` to 
 
 ### Optional SQLite demo snapshot
 
-The standalone demo database uses synthetic catalog data and ships without active orders, sessions, or payments. For a fresh native demo, copy it to a new SQLite file and set the backend's `DB_DATABASE` to that absolute path. Use `owner1@demo.test` with the **snapshot-only** password `trifold-sqlite-demo-095`. Keep the snapshot out of production deployments.
+The standalone demo database uses synthetic catalog data and ships without active orders, sessions, or payments. For a fresh native demo, copy it to a new SQLite file and set the backend's `DB_DATABASE` to that absolute path. Use `owner1@demo.test` with the **snapshot-only** password `trifold-sqlite-demo-096`. Keep the snapshot out of production deployments.

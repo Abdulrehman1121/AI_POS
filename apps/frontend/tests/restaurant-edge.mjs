@@ -384,6 +384,11 @@ try {
   await terminal.getByRole('button', { name: `View lots for Chicken at ${chicken.location}`, exact: true }).click()
   const stockLots = terminal.getByRole('region', { name: `Stock lots for Chicken at ${chicken.location}` })
   await stockLots.getByLabel(/Unit cost/).fill('0.12')
+  const branchDate = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]))
+  const branchToday = `${branchDate.year}-${branchDate.month}-${branchDate.day}`
+  await stockLots.getByLabel('Expiry date', { exact: true }).fill(branchToday)
   await stockLots.getByLabel(/Stock adjustment quantity/).fill('7')
   await stockLots.getByLabel('Stock adjustment reason').fill('Count correction')
   await stockLots.getByRole('button', { name: 'Record stock adjustment', exact: true }).click()
@@ -400,6 +405,12 @@ try {
   const adjustedStock = await staff.request.get(base + '/api/staff/inventory/balances', { headers })
   assert.equal(Number((await adjustedStock.json()).find((row) => row.id === chicken.id).quantity_base), Number(chicken.quantity_base) + 14)
   console.log('PASS manual stock additions and discards update both the selected lot and branch balance')
+  await terminal.getByRole('button', { name: 'Notifications', exact: true }).click()
+  const expiryAlert = terminal.locator('article').filter({ hasText: `Lot ${newLotId} ·` })
+  await expiryAlert.getByRole('heading', { name: 'Chicken lot expires soon', exact: true }).waitFor()
+  await expiryAlert.getByRole('button', { name: 'Acknowledge for branch', exact: true }).click()
+  await expiryAlert.getByText('Acknowledged for branch', { exact: true }).waitFor()
+  console.log('PASS approaching stock expiry raises a branch notification')
 
   await page.getByLabel('Comments').fill('Browser test feedback')
   await page.getByRole('button', { name: 'Send feedback' }).click()

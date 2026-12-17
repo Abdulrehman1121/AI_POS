@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\DiningTable;
+use App\Models\Ingredient;
+use App\Models\InventoryLocation;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
+use App\Services\InventoryService;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -276,6 +280,35 @@ class CommercialWorkflowTest extends TestCase
         $this->postJson($url, $position)->assertOk();
         $this->postJson($url, array_replace($position, ['pos_x' => 96]))->assertConflict();
         $this->assertDatabaseHas('dining_tables', ['id' => $table->id, 'pos_x' => 95, 'pos_y' => 112, 'capacity' => $table->capacity]);
+    }
+
+    public function test_stock_expiry_alerts_follow_the_branch_calendar_and_deduplicate_each_phase(): void
+    {
+        $this->loginOwner();
+        $ingredient = Ingredient::query()->where('sku', 'DEMO-CHICKEN')->firstOrFail();
+        $location = InventoryLocation::query()->where('restaurant_id', $ingredient->restaurant_id)->firstOrFail();
+        $businessNow = Carbon::parse('2026-12-17 23:30', 'Asia/Karachi');
+        $this->travelTo($businessNow);
+        $lot = app(InventoryService::class)->receive(
+            $ingredient->restaurant_id, $location->branch_id, $location->id, $ingredient->id,
+            10, 100, '2026-12-21', 'purchase',
+        );
+        $this->artisan('inventory:expiry-alerts')->assertSuccessful();
+        $this->assertDatabaseMissing('activity_notifications', ['dedupe_key' => 'stock.expiring:'.$lot->id]);
+        $this->travelTo($businessNow->copy()->addHour());
+        $this->artisan('inventory:expiry-alerts')->assertSuccessful();
+        $this->artisan('inventory:expiry-alerts')->assertSuccessful();
+        $this->assertDatabaseCount('activity_notifications', 1);
+        $this->assertDatabaseHas('activity_notifications', [
+            'dedupe_key' => 'stock.expiring:'.$lot->id, 'branch_id' => $location->branch_id,
+        ]);
+        $this->travelTo($businessNow->copy()->addDays(5));
+        $this->artisan('inventory:expiry-alerts')->assertSuccessful();
+        $this->artisan('inventory:expiry-alerts')->assertSuccessful();
+        $this->assertDatabaseCount('activity_notifications', 2);
+        $this->assertDatabaseHas('activity_notifications', [
+            'dedupe_key' => 'stock.expired:'.$lot->id, 'branch_id' => $location->branch_id,
+        ]);
     }
 
     private function loginFor(string $email, string $password): string

@@ -86,3 +86,8 @@ Open a balance in Stock to review its lots and expiry dates, add counted stock w
 In Dispatch, a branch manager can enable staff-managed orders and add delivery zones with fees and minimums. Staff take pickup or delivery orders in POS. A pickup handover requires the customer's code after the kitchen marks the order ready. The dispatch desk is permission-scoped and delivery contact details are encrypted with the backend application key. Retain that key with the protected backup recovery material.
 
 Use Registers to record cash added or removed with a reason and to close a shift with a counted amount. A different staff member with register review permission can approve a discrepancy in the same branch. The adjustment and approval are audited. Sales can download branch ledger postings for the selected business day with amounts in minor currency units.
+
+
+### Stock expiry alerts
+
+Lots expiring within three restaurant-local calendar days raise a branch alert. Run the scheduled scan to surface later changes as time passes. On Docker Compose, start it with `docker compose --profile scheduler up -d scheduler`. On a native installation, run Laravel’s `php artisan schedule:run` every minute. To scan immediately, run `php artisan inventory:expiry-alerts` on the edge. Each lot can raise one approaching-expiry alert and one expired alert while stock remains in the lot.

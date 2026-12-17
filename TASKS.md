@@ -23,6 +23,8 @@
 - Added optional Groq dining and business advisors. The local recommendation and sales summary remain available with Groq disabled or unavailable.
 - Added auditable stock lot additions and discards, visible lot expiry, and expiry-aware selection for recipe deductions.
 
+## Completed in 0.9.6-dev since 5cd78a0
+
 - Goods receiving supports partial shipments, retry-safe receipts, and outstanding quantities per ingredient.
 
 - Finance staff can record supplier payments against the unpaid value of received stock, with replay protection and a purchase-level balance.
@@ -37,10 +39,12 @@
 
 - Floor markers can be dragged and saved. The coordinate inputs remain available for keyboard use.
 
+- Stock lots raise a branch alert as expiry approaches and again once expired. The scheduled scan deduplicates each phase.
+
 ## Remaining work
 
 1. Add fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
-2. Add expiry alerts and complete lot restoration, accounting-grade profit reports.
+2. Complete lot restoration and accounting-grade profit reports.
 3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff shift scheduling, tenant and customer data exports, and retention controls.
 4. Add table merge, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
 5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.

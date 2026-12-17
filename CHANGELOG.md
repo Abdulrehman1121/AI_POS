@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.6-dev
+
+- Added partial supplier receipts and finance-approved payments tied to received stock.
+- Added daily and overnight menu hours, shared modifier groups and option retirement.
+- Added attendance clocks and manager review, table transfers that preserve guest sessions, and floor-plan dragging.
+- Added deduplicated branch alerts for expiring and expired stock lots.
+
 ## 0.9.5-dev
 
 - Added cashier corrections, refunds, cash drawer adjustments, independent variance approval and branch ledger CSV downloads.

@@ -23,6 +23,7 @@ final class InventoryService
         private readonly SettingStore $settings,
         private readonly NotificationService $notifications,
         private readonly AuditLogger $audit,
+        private readonly StockExpiryService $expiry,
     ) {}
 
     public function consumeOrderItem(OrderItem $item): void
@@ -158,6 +159,8 @@ final class InventoryService
             ]);
             $this->alertIfLow($restaurantId, $branchId, $ingredientId, $locationId);
 
+            $this->expiry->observe($batch);
+
             return $batch;
         });
     }
@@ -197,6 +200,7 @@ final class InventoryService
                     'expires_on' => $input['expires_on'] ?? null,
                     'received_at' => now(), 'source' => 'manual_add',
                 ]);
+                $this->expiry->observe($batch);
             } else {
                 $batch = $lots->lockForUpdate()->findOrFail($input['lot_id']);
                 if ((int) $batch->quantity_remaining < abs($quantity)) {
