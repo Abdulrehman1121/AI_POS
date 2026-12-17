@@ -144,6 +144,26 @@ class GuestOrderingTest extends TestCase
         $this->withToken($guest)->postJson('/api/guest/orders', array_replace($guestOrder, ['idempotency_key' => (string) Str::uuid()]))
             ->assertUnprocessable()->assertJsonPath('message', 'The price of Test special has changed. Review the updated menu before ordering.');
         $this->withToken($staff);
+        $reuse = '/api/staff/menu-editor/'.$this->product->id.'/modifier-links/'.$group;
+        $this->postJson($reuse, ['linked' => true])->assertNoContent();
+        $this->postJson($reuse, ['linked' => true])->assertNoContent();
+        $availability = '/api/staff/modifier-groups/'.$group.'/options/'.$newOption.'/availability';
+        $this->postJson($availability, ['is_active' => false])->assertUnprocessable();
+        $updatedGroup = array_replace($groupInput, [
+            'min_select' => 0, 'options' => [array_replace($optionInput, ['id' => $newOption, 'price_delta_minor' => 500])],
+        ]);
+        $this->postJson($groupRoute.'/'.$group, $updatedGroup)->assertConflict();
+        $this->postJson($groupRoute.'/'.$group, $updatedGroup + ['update_shared' => true])->assertOk();
+        $this->postJson($availability, ['is_active' => false])->assertNoContent();
+        $catalog = collect($this->getJson('/api/menu/'.$this->table->public_id)->assertOk()->json('products'));
+        foreach ([$dish, $this->product->id] as $itemId) {
+            $options = collect($catalog->firstWhere('id', $itemId)['modifier_groups'])->firstWhere('id', $group)['options'];
+            $this->assertSame([], $options);
+        }
+        $this->withToken($guest)->postJson('/api/guest/orders', array_replace($guestOrder, ['idempotency_key' => (string) Str::uuid()]))
+            ->assertUnprocessable()->assertJsonPath('message', 'A customization is not valid for Test special.');
+        $this->withToken($staff)->postJson($availability, ['is_active' => true])->assertNoContent();
+        $this->postJson($reuse, ['linked' => false])->assertNoContent();
         $this->postJson($url.'/'.$variation, array_replace($variationData, ['is_active' => false, 'is_default' => false]))->assertOk();
         $this->withToken($guest)->postJson('/api/guest/orders', [
             'idempotency_key' => (string) Str::uuid(),

@@ -65,6 +65,7 @@ try {
   const runLabel = Date.now()
   const categoryName = `Specials ${runLabel}`
   const catalogDish = `Test dish ${runLabel}`
+  const modifierGroup = `Sides ${runLabel}`
   await terminal.getByText('Manage menu categories', { exact: true }).click()
   await terminal.getByLabel('Category name', { exact: true }).fill(categoryName)
   await terminal.getByRole('button', { name: 'Save category', exact: true }).click()
@@ -82,7 +83,7 @@ try {
   await terminal.getByRole('button', { name: 'Save variation', exact: true }).click()
   await terminal.getByText('Variation saved.', { exact: true }).waitFor()
   await terminal.getByText('Manage modifier groups', { exact: true }).click()
-  await terminal.getByLabel('Modifier group name', { exact: true }).fill('Sides')
+  await terminal.getByLabel('Modifier group name', { exact: true }).fill(modifierGroup)
   await terminal.getByLabel('Option name', { exact: true }).fill('Salad')
   await terminal.getByLabel('Option price adjustment', { exact: true }).fill('50')
   await terminal.getByRole('button', { name: 'Save modifier group', exact: true }).click()
@@ -120,6 +121,22 @@ try {
   const refreshedMenu = await staff.request.get(base + '/api/menu/' + table.public_id)
   assert.ok(!(await refreshedMenu.json()).products.some(({ name }) => name === catalogDish))
   console.log('PASS staff categories, variations and modifier prices control the current guest menu')
+  await terminal.getByLabel('Dish', { exact: true }).selectOption({ label: 'Chicken Biryani' })
+  await terminal.getByText('Manage modifier groups', { exact: true }).click()
+  await terminal.getByLabel('Existing modifier group', { exact: true }).selectOption({ label: modifierGroup })
+  await terminal.getByRole('button', { name: 'Link modifier group', exact: true }).click()
+  await terminal.getByText('Modifier group linked.', { exact: true }).waitFor()
+  await terminal.getByRole('button', { name: 'Retire Salad', exact: true }).click()
+  await terminal.getByText('Modifier option retired.', { exact: true }).waitFor()
+  const sharedMenu = await staff.request.get(base + '/api/menu/' + table.public_id)
+  const biryani = (await sharedMenu.json()).products.find(({ name }) => name === 'Chicken Biryani')
+  assert.deepEqual(biryani.modifier_groups.find(({ name }) => name === modifierGroup).options, [])
+  await terminal.getByRole('button', { name: 'Restore Salad', exact: true }).click()
+  await terminal.getByText('Modifier option restored.', { exact: true }).waitFor()
+  await terminal.getByRole('button', { name: 'Remove modifier group from this dish', exact: true }).click()
+  await terminal.getByText('Modifier group removed from dish.', { exact: true }).waitFor()
+  console.log('PASS a shared modifier option can be retired and restored without changing its identity')
+
   await terminal.getByRole('button', { name: 'Printers', exact: true }).click()
   const printerName = 'Receipt test printer'
   if (!await terminal.getByText(`${printerName} · Active`, { exact: true }).count()) {

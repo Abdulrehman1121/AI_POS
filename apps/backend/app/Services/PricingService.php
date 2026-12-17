@@ -28,7 +28,7 @@ final class PricingService
         $branchPrices = ProductBranchPrice::query()->where('branch_id', $branchId)->get()->keyBy('product_id');
         $products = Product::query()->where('restaurant_id', $restaurant->id)
             ->where('is_active', true)->where('sold_out', false)
-            ->with(['category', 'translations', 'variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.modifiers'])->orderBy('sort')->orderBy('id')->get();
+            ->with(['category', 'translations', 'variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.activeModifiers'])->orderBy('sort')->orderBy('id')->get();
 
         return $products->filter(function (Product $product) use ($branchPrices, $moment): bool {
             $category = $product->category;
@@ -48,9 +48,9 @@ final class PricingService
                     'variations' => $product->variations->map(fn ($variation) => $variation->only(['id', 'name', 'price_delta_minor']))->values(),
                     'modifier_groups' => $product->modifierGroups->map(fn ($group) => [
                         'id' => $group->id, 'name' => $group->name,
-                        'minimum' => $group->selection === 'required' ? max(1, $group->min_select) : $group->min_select,
-                        'maximum' => $group->max_select,
-                        'options' => $group->modifiers->map(fn ($modifier) => $modifier->only(['id', 'name', 'price_delta_minor']))->values(),
+                        'minimum' => $group->minimumSelections(),
+                        'maximum' => min($group->max_select, $group->activeModifiers->count()),
+                        'options' => $group->activeModifiers->map(fn ($modifier) => $modifier->only(['id', 'name', 'price_delta_minor']))->values(),
                     ])->values(),
                     'image_url' => preg_match('#^/menu-assets/[a-z0-9-]+\.(?:webp|jpg|png)$#D', (string) $product->image_path)
                         ? $product->image_path : null,
@@ -133,7 +133,7 @@ final class PricingService
         }
 
         $product = Product::withoutGlobalScopes()
-            ->with(['variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.modifiers', 'category'])
+            ->with(['variations' => fn ($query) => $query->where('is_active', true), 'modifierGroups.activeModifiers', 'category'])
             ->where('restaurant_id', $restaurantId)
             ->whereNull('deleted_at')
             ->whereKey((int) $line['product_id'])
@@ -168,18 +168,17 @@ final class PricingService
         $selected = [];
         $groups = $product->modifierGroups;
         if ($groups->isNotEmpty()) {
-            $modifiers = Modifier::query()->whereIn('id', $modifierIds)->get()->keyBy('id');
+            $modifiers = $groups->flatMap->activeModifiers->keyBy('id');
             foreach ($modifierIds as $modifierId) {
                 $modifier = $modifiers->get($modifierId);
-                $group = $groups->first(fn ($group) => $group->modifiers->contains('id', $modifierId));
-                if (! $modifier || ! $group) {
+                if (! $modifier) {
                     throw new DomainException('A customization is not valid for '.$product->name.'.');
                 }
                 $selected[] = $modifier;
             }
             foreach ($groups as $group) {
                 $count = collect($selected)->where('modifier_group_id', $group->id)->count();
-                $min = $group->selection === 'required' ? max(1, (int) $group->min_select) : (int) $group->min_select;
+                $min = $group->minimumSelections();
                 $max = max($min, (int) $group->max_select);
                 if ($count < $min || $count > $max) {
                     throw new DomainException('Choose the required options for '.$product->name.' ('.$group->name.').');

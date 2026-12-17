@@ -31,10 +31,12 @@
 
 - Staff can clock in and out. Managers can review branch attendance and close another employee’s shift with a recorded reason.
 
+- Modifier groups can be shared across dishes. Staff can retire and restore options without changing historical orders.
+
 ## Remaining work
 
 1. Add fiscal settlement and hardware reconciliation. Expand financial testing to varied tax configurations, register handovers and multi-branch scenarios. Validate on a physical LAN with iOS and Android.
-2. Add shared modifier group and option retirement controls, expiry alerts and complete lot restoration, accounting-grade profit reports.
+2. Add expiry alerts and complete lot restoration, accounting-grade profit reports.
 3. Expand all branch-role and tenant isolation coverage. Add production onboarding UI, staff shift scheduling, tenant and customer data exports, and retention controls.
 4. Add floor drag-and-drop and table transfers, kitchen analytics, printer hardware and cash drawers, and per-user notification preferences and escalation.
 5. Add customer history and automated loyalty, campaign delivery and attribution, expense reconciliation, public ordering, delivery routing and driver tracking, and multilingual dining advice. Add a complete Urdu and Roman Urdu experience with RTL QA.

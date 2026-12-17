@@ -214,7 +214,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         $overrides = ProductBranchPrice::query()->where('branch_id', $user->branch_id)->get()->keyBy('product_id');
 
         return Product::query()->where('restaurant_id', $user->restaurant_id)
-            ->orderBy('name')->with(['translations', 'variations', 'modifierGroups.modifiers'])->get()->map(fn (Product $product) => [
+            ->orderBy('name')->with(['translations', 'variations', 'modifierGroups' => fn ($groups) => $groups->withCount('products')->with('modifiers')])->get()->map(fn (Product $product) => [
                 'id' => $product->id,
                 'name' => $product->name,
                 'category_id' => $product->category_id,
@@ -222,8 +222,8 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
                 'modifier_groups' => $product->modifierGroups->map(fn ($group) => [
                     'id' => $group->id, 'name' => $group->name,
                     'min_select' => $group->selection === 'required' ? max(1, (int) $group->min_select) : (int) $group->min_select,
-                    'max_select' => (int) $group->max_select,
-                    'options' => $group->modifiers->sortBy('sort')->map(fn ($option) => $option->only(['id', 'name', 'price_delta_minor']))->values(),
+                    'max_select' => (int) $group->max_select, 'products_count' => (int) $group->products_count,
+                    'options' => $group->modifiers->sortBy('sort')->map(fn ($option) => $option->only(['id', 'name', 'price_delta_minor', 'is_active']))->values(),
                 ])->values(),
                 'price_minor' => $product->price_minor,
                 'branch_price_minor' => $overrides->get($product->id)?->price_minor,
