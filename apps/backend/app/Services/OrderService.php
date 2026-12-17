@@ -209,7 +209,7 @@ final class OrderService
                 }
 
                 return ['order' => $order->fresh(['items.modifiers']), 'replay' => false];
-            });
+            }, 3);
         } catch (UniqueConstraintViolationException) {
             if ($key) {
                 $existing = $this->findIdempotency($restaurantId, $key);
@@ -256,9 +256,10 @@ final class OrderService
                     }
                 }
             }
+            $previousStatus = $locked->status;
             $this->rollup($locked, $actor?->id);
             $this->refreshTickets($locked);
-            if ($to === 'ready') {
+            if ($locked->status === 'ready' && $previousStatus !== 'ready') {
                 $this->notifications->send((int) $locked->restaurant_id, (int) $locked->branch_id, 'order.ready', 'Order '.$locked->number.' is ready', null, 'info', 'waiter', ['order_id' => $locked->id]);
             }
             if ($locked->dining_table_id) {
@@ -282,6 +283,13 @@ final class OrderService
             $active->every(fn (OrderItem $item) => $item->status === 'held') => 'held',
             default => $order->status,
         };
+        if ($next === 'served') {
+            $invoices = $order->invoices()->where('status', '!=', 'void')->get();
+            if ($invoices->isNotEmpty() && $invoices->every(fn ($invoice) => $invoice->status === 'paid')) {
+                $next = 'completed';
+            }
+        }
+
         if ($next !== $order->status) {
             $from = $order->status;
             $order->status = $next;
@@ -305,20 +313,18 @@ final class OrderService
 
     private function routeKitchen(Order $order): void
     {
-        $default = KitchenStation::withoutGlobalScopes()
-            ->where('branch_id', $order->branch_id)
-            ->where('is_active', true)
-            ->orderBy('sort')
-            ->first();
+        $stations = KitchenStation::withoutGlobalScopes()
+            ->where('branch_id', $order->branch_id)->where('restaurant_id', $order->restaurant_id)
+            ->where('is_active', true)->orderBy('sort')->orderBy('id')->pluck('id');
         $items = OrderItem::withoutGlobalScopes()->where('order_id', $order->id)->where('status', 'pending')->get();
         foreach ($items as $item) {
-            $stationId = $item->station_id ?: $default?->id;
-            if (! $stationId) {
-                continue;
-            }
-            if (! $item->station_id) {
+            $stationId = $stations->contains($item->station_id) ? $item->station_id : $stations->first();
+            if ($item->station_id !== $stationId) {
                 $item->station_id = $stationId;
                 $item->save();
+            }
+            if (! $stationId) {
+                continue;
             }
             $ticket = KitchenTicket::withoutGlobalScopes()->firstOrCreate(
                 ['order_id' => $order->id, 'station_id' => $stationId],

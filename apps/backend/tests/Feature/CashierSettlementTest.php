@@ -40,6 +40,7 @@ class CashierSettlementTest extends TestCase
         $orderRoute = '/api/staff/orders/'.$order['id'];
         $shares = $this->postJson($orderRoute.'/split', ['guests' => 2])->assertOk()->json();
         $this->assertSame($order['total_minor'], array_sum(array_column($shares, 'total_minor')));
+        $this->postJson($orderRoute.'/split', ['guests' => 2])->assertOk()->assertJsonPath('0.id', $shares[0]['id']);
         $cash = [
             'method' => 'cash',
             'amount_minor' => $shares[0]['total_minor'],
@@ -53,6 +54,17 @@ class CashierSettlementTest extends TestCase
 
         $digitalRoute = '/api/staff/invoices/'.$shares[1]['id'].'/pay';
         $this->postJson($digitalRoute, $cash)->assertConflict();
+        $pending = $this->postJson($digitalRoute, [
+            'method' => 'raast',
+            'amount_minor' => $shares[1]['total_minor'],
+            'reference' => 'WRONG-REFERENCE',
+            'idempotency_key' => (string) Str::uuid(),
+        ])->assertOk()->json('id');
+        $this->postJson($orderRoute.'/void-bill', ['reason' => 'No payment received'])->assertUnprocessable();
+        $correction = '/api/staff/payments/'.$pending.'/discard';
+        $this->postJson($correction, ['reason' => 'Reference belongs to a different order'])->assertOk()->assertJsonPath('status', 'discarded');
+        $this->postJson($correction, ['reason' => 'Reference belongs to a different order'])->assertOk();
+        $this->postJson('/api/staff/payments/'.$pending.'/verify')->assertUnprocessable();
         $digitalId = $this->postJson($digitalRoute, [
             'method' => 'raast',
             'amount_minor' => $shares[1]['total_minor'],
@@ -63,15 +75,33 @@ class CashierSettlementTest extends TestCase
         $this->postJson('/api/staff/payments/'.$digitalId.'/verify')->assertOk()->assertJsonPath('status', 'verified');
         $this->postJson('/api/staff/payments/'.$digitalId.'/verify')->assertOk();
         $this->assertDatabaseHas('orders', ['id' => $order['id'], 'status' => 'completed']);
-        $this->assertDatabaseCount('payments', 2);
+        $this->postJson($orderRoute.'/split', ['guests' => 2])->assertOk()->assertJsonPath('1.id', $shares[1]['id']);
+        $this->assertDatabaseCount('payments', 3);
         $this->assertDatabaseCount('cash_movements', 1);
         $this->getJson('/api/staff/reports/sales')
             ->assertOk()
             ->assertJsonPath('verified_payment_count', 2)
             ->assertJsonPath('verified_payments_minor', $order['total_minor']);
 
+        $this->postJson('/api/staff/printers', ['name' => 'Invalid printer', 'host' => '127.0.0.1'])->assertUnprocessable();
+        $printer = $this->postJson('/api/staff/printers', ['name' => 'Test printer', 'host' => '192.168.250.247'])
+            ->assertSuccessful()->json('id');
+        $printRoute = '/api/staff/invoices/'.$shares[0]['id'].'/receipt';
+        $job = $this->postJson($printRoute, ['printer_id' => $printer])->assertOk()->assertJsonPath('status', 'queued')->json('id');
+        $this->postJson($printRoute, ['printer_id' => $printer])->assertOk()->assertJsonPath('id', $job);
+        $this->assertDatabaseCount('print_jobs', 1);
+        $this->assertDatabaseHas('print_jobs', ['id' => $job, 'attempts' => 0]);
+
+        $refundRoute = '/api/staff/payments/'.$cashId.'/refund';
+        $refund = ['amount_minor' => 1, 'reason' => 'Cash rounding correction', 'idempotency_key' => (string) Str::uuid()];
+        $refundId = $this->postJson($refundRoute, $refund)->assertSuccessful()->json('id');
+        $this->postJson($refundRoute, $refund)->assertSuccessful()->assertJsonPath('id', $refundId);
+        $this->postJson($refundRoute, array_replace($refund, ['amount_minor' => 2]))->assertConflict();
+        $this->assertDatabaseCount('refunds', 1);
+        $this->assertDatabaseHas('cash_movements', ['cash_session_id' => $session, 'type' => 'refund', 'amount_minor' => -1]);
+
         $this->postJson('/api/staff/register-sessions/'.$session.'/close', [
-            'actual_minor' => 100000 + $shares[0]['total_minor'],
+            'actual_minor' => 100000 + $shares[0]['total_minor'] - 1,
         ])->assertOk()->assertJsonPath('variance_minor', 0);
     }
 }

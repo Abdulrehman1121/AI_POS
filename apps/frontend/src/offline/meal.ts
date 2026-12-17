@@ -7,7 +7,7 @@ export function recommendMeal(products: Product[], diners: number, budgetMinor: 
   const mains = products.filter((product) => mealCategories.has(product.category?.service_role ?? ''))
   const choices = (mains.length > 0 ? mains : products.filter((product) =>
     !['drink', 'dessert', 'side'].includes(product.category?.service_role ?? ''),
-  )).filter((product) => product.serves > 0 && product.price_minor <= budgetMinor)
+  )).filter((product) => product.serves > 0 && !product.modifier_groups?.some((group) => group.minimum > 0) && product.price_minor <= budgetMinor)
   const portions: Array<{ cost: number; draft: Draft } | undefined> = [{ cost: 0, draft: {} }]
   for (let served = 0; served < diners; served++) {
     const current = portions[served]

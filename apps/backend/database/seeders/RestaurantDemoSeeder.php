@@ -10,7 +10,7 @@ use App\Models\Ingredient;
 use App\Models\InventoryLocation;
 use App\Models\KitchenStation;
 use App\Models\MenuCategory;
-use App\Models\Permission;
+use App\Models\ModifierGroup;
 use App\Models\Product;
 use App\Models\Recipe;
 use App\Models\RecipeItem;
@@ -20,7 +20,6 @@ use App\Models\StockBatch;
 use App\Models\Unit;
 use App\Models\User;
 use App\Services\InventoryService;
-use App\Support\PermissionCatalog;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -34,13 +33,7 @@ class RestaurantDemoSeeder extends Seeder
             throw new \RuntimeException('Demo seeding requires local/testing and RESTAURANT_DEMO_PASSWORD.');
         }
         DB::transaction(function () {
-            foreach (PermissionCatalog::permissions() as $p) {
-                Permission::updateOrCreate(['slug' => $p['slug']], $p);
-            }
-            foreach (PermissionCatalog::roles() as $slug => $perms) {
-                $role = Role::updateOrCreate(['slug' => $slug], ['name' => str_replace('_', ' ', $slug), 'is_system' => true]);
-                $role->permissions()->sync(Permission::whereIn('slug', $perms)->pluck('id'));
-            }
+            $this->call(SystemRoleSeeder::class);
             foreach (['Urban Spice', 'Wok & Flame', 'Brew District'] as $i => $name) {
                 $r = Restaurant::firstOrCreate(['slug' => Str::slug($name)], ['public_id' => Str::uuid(), 'name' => $name, 'is_demo' => true, 'languages' => ['en', 'ur', 'ur-rom']]);
                 if (! $r->is_demo) {
@@ -52,7 +45,7 @@ class RestaurantDemoSeeder extends Seeder
                 $k = KitchenStation::firstOrCreate(['restaurant_id' => $r->id, 'branch_id' => $b->id, 'code' => 'MAIN'], ['name' => 'Main kitchen']);
                 User::firstOrCreate(['email' => 'owner'.($i + 1).'@demo.test'], ['name' => 'Demo owner', 'password' => Hash::make(env('RESTAURANT_DEMO_PASSWORD')), 'restaurant_id' => $r->id, 'branch_id' => $b->id, 'role_id' => Role::where('slug', 'owner')->firstOrFail()->id, 'public_id' => Str::uuid()]);
                 for ($t = 1; $t <= 6; $t++) {
-                    DiningTable::firstOrCreate(['branch_id' => $b->id, 'number' => (string) $t], ['restaurant_id' => $r->id, 'floor_id' => $f->id, 'public_id' => Str::random(48), 'name' => 'Table '.$t, 'capacity' => 4]);
+                    DiningTable::firstOrCreate(['branch_id' => $b->id, 'number' => (string) $t], ['restaurant_id' => $r->id, 'floor_id' => $f->id, 'public_id' => Str::random(48), 'name' => 'Table '.$t, 'capacity' => 4, 'pos_x' => 30 + (($t - 1) % 3) * 140, 'pos_y' => 35 + intdiv($t - 1, 3) * 100]);
                 }
                 $mains = MenuCategory::firstOrCreate(['restaurant_id' => $r->id, 'slug' => 'mains'], ['name' => 'Main menu', 'service_role' => 'main']);
                 $drinks = MenuCategory::firstOrCreate(['restaurant_id' => $r->id, 'slug' => 'drinks'], ['name' => 'Drinks', 'service_role' => 'drink']);
@@ -90,6 +83,11 @@ class RestaurantDemoSeeder extends Seeder
     private function seedKarahiRecipe(Restaurant $restaurant, Branch $branch): void
     {
         $product = Product::query()->where('restaurant_id', $restaurant->id)->where('slug', 'chicken-karahi')->firstOrFail();
+        $product->variations()->firstOrCreate(['name' => 'Regular'], ['is_default' => true]);
+        $product->variations()->firstOrCreate(['name' => 'Large'], ['price_delta_minor' => 40000, 'sort' => 1]);
+        $extras = ModifierGroup::query()->firstOrCreate(['restaurant_id' => $restaurant->id, 'name' => 'Karahi extras']);
+        $extras->modifiers()->firstOrCreate(['name' => 'Extra naan'], ['price_delta_minor' => 10000]);
+        $product->modifierGroups()->syncWithoutDetaching([$extras->id]);
         if (! $product->image_path) {
             $product->update([
                 'image_path' => '/menu-assets/chicken-karahi.webp',

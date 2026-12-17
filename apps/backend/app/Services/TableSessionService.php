@@ -9,6 +9,7 @@ use App\Models\DiningTable;
 use App\Models\Invoice;
 use App\Models\JoinRequest;
 use App\Models\Order;
+use App\Models\Reservation;
 use App\Models\Restaurant;
 use App\Models\SessionDevice;
 use App\Models\TableSession;
@@ -27,9 +28,9 @@ final class TableSessionService
     ) {}
 
     /** @return array{session: TableSession, token: string, pin: string} */
-    public function open(DiningTable $table, ?int $userId, int $guests = 1, bool $staff = false): array
+    public function open(DiningTable $table, ?int $userId, int $guests = 1, bool $staff = false, ?int $reservationId = null): array
     {
-        return DB::transaction(function () use ($table, $userId, $guests, $staff) {
+        return DB::transaction(function () use ($table, $userId, $guests, $staff, $reservationId) {
             $locked = DiningTable::withoutGlobalScopes()->whereKey($table->id)->lockForUpdate()->firstOrFail();
             $open = TableSession::withoutGlobalScopes()
                 ->where('dining_table_id', $locked->id)
@@ -44,6 +45,12 @@ final class TableSessionService
             }
             if (! in_array($locked->occupancy, ['available', 'reserved'], true)) {
                 throw new DomainException('This table is not ready to seat.');
+            }
+
+            $booking = Reservation::query()->where('dining_table_id', $locked->id)->where('status', 'booked')
+                ->where('starts_at', '<=', now()->addMinutes(15))->where('ends_at', '>', now());
+            if ($reservationId === null && $booking->exists()) {
+                throw new DomainException('This table is held for a reservation.', 409);
             }
 
             $pin = (string) random_int(1000, 9999);
@@ -67,7 +74,26 @@ final class TableSessionService
             $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.opened', 'table_session', (int) $session->id);
 
             return ['session' => $session, 'token' => $token, 'pin' => $pin];
-        });
+        }, 3);
+    }
+
+    public function renewAccess(DiningTable $table, int $userId): string
+    {
+        return DB::transaction(function () use ($table, $userId) {
+            $session = TableSession::withoutGlobalScopes()->where('dining_table_id', $table->id)
+                ->where('status', 'open')->lockForUpdate()->firstOrFail();
+            do {
+                $pin = (string) random_int(1000, 9999);
+            } while ($session->pin_hash && Hash::check($pin, $session->pin_hash));
+            $minutes = max(15, (int) $this->settings->get('session_minutes', (int) $table->restaurant_id, (int) $table->branch_id));
+            $session->update([
+                'pin_hash' => Hash::make($pin), 'pin_attempts' => 0, 'pin_locked_until' => null,
+                'expires_at' => now()->addMinutes($minutes),
+            ]);
+            $this->audit->log((int) $table->restaurant_id, $userId, 'table.session.renewed', 'table_session', (int) $session->id);
+
+            return $pin;
+        }, 3);
     }
 
     /** @return array{session: TableSession, token: string} */

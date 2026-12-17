@@ -47,6 +47,16 @@ services:
       db: {condition: service_healthy}
     volumes: [app_storage:/app/storage]
     restart: unless-stopped
+  printer-worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/backend.Dockerfile
+    environment: *app_env
+    profiles: ["printer"]
+    command: ["sh", "-c", "while true; do php artisan receipts:dispatch; sleep 5; done"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
   web:
     build:
       context: .

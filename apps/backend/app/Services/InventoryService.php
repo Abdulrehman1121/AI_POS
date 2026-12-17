@@ -195,7 +195,9 @@ final class InventoryService
         }
 
         $allowNegative = (bool) $this->settings->get('inventory_allow_negative', $restaurantId, $branchId);
+        $cost = null;
         if ($quantity < 0) {
+            $cost = 0;
             $left = abs($quantity);
             $batches = StockBatch::withoutGlobalScopes()
                 ->where('location_id', $locationId)
@@ -211,12 +213,16 @@ final class InventoryService
                     break;
                 }
                 $take = min($left, (int) $batch->quantity_remaining);
+                $cost += $take * (int) $batch->unit_cost_minor;
                 $batch->quantity_remaining = (int) $batch->quantity_remaining - $take;
                 $batch->save();
                 $left -= $take;
             }
-            if ($left > 0 && ! $allowNegative) {
-                throw new DomainException('Not enough stock to prepare this dish.');
+            if ($left > 0) {
+                if (! $allowNegative) {
+                    throw new DomainException('Not enough stock to prepare this dish.');
+                }
+                $cost = null;
             }
         } elseif ($quantity > 0) {
             $batch = StockBatch::withoutGlobalScopes()
@@ -231,6 +237,11 @@ final class InventoryService
             }
         }
 
+        if ($kind === 'restoration' && $referenceType === 'order_item') {
+            $consumptionCost = InventoryMovement::withoutGlobalScopes()->where('dedupe_key', 'consume:'.$referenceId.':'.$ingredientId)->value('cost_minor');
+            $cost = $consumptionCost === null ? null : -(int) $consumptionCost;
+        }
+
         $balance->quantity_base = (int) $balance->quantity_base + $quantity;
         $balance->save();
         InventoryMovement::withoutGlobalScopes()->create([
@@ -243,6 +254,7 @@ final class InventoryService
             'reference_type' => $referenceType,
             'reference_id' => $referenceId,
             'dedupe_key' => $dedupe,
+            'cost_minor' => $cost,
         ]);
         $this->alertIfLow($restaurantId, $branchId, $ingredientId, $locationId);
     }

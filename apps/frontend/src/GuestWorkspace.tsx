@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, Bell, ChefHat, Clock3, Minus, Plus, ShoppingBag, Utensils, Wifi, WifiOff } from 'lucide-react'
+import ItemOptions from './ItemOptions'
+import { itemPrice } from './offline/itemPrice'
 import { money } from './api'
 import { recommendMeal } from './offline/meal'
 import { useGuestWorkspace } from './offline/useGuestWorkspace'
@@ -13,6 +15,7 @@ const requestTypes = {
 export default function GuestWorkspace({ qr }: { qr: string }) {
   const workspace = useGuestWorkspace(qr)
   const { menu, draft, device, pending, busy, reachable } = workspace
+  const [locale, setLocale] = useState('en')
   const [pin, setPin] = useState('')
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
@@ -21,7 +24,10 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
   const [suggestion, setSuggestion] = useState('')
   const [rating, setRating] = useState('5')
   const [feedback, setFeedback] = useState('')
-  const products = menu?.products ?? []
+  const products = (menu?.products ?? []).map((product) => {
+    const translation = product.translations?.find((item) => item.locale === locale || (locale === 'ur-Latn' && item.locale === 'ur-rom'))
+    return translation ? { ...product, name: translation.name, description: translation.description || product.description } : product
+  })
   const currency = menu?.restaurant.currency ?? 'PKR'
   const categories = [...new Set(products.map((product) => product.category?.name ?? 'Other'))]
   const filtered = products.filter((product) =>
@@ -29,8 +35,12 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
     `${product.name} ${product.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()),
   )
   const cart = Object.entries(draft)
-  const subtotal = cart.reduce((total, [id, item]) =>
-    total + item.qty * (products.find((product) => product.id === Number(id))?.price_minor ?? 0), 0)
+  const subtotal = cart.reduce((total, [id, item]) => {
+    const product = products.find((candidate) => candidate.id === Number(id))
+    if (!product) return total
+    try { return total + item.qty * itemPrice(product, item) }
+    catch { return total + item.qty * product.price_minor }
+  }, 0)
   const canEdit = !!menu && !pending
   const unreachablePending = pending && (!device || pending.device !== device.id)
   const uncertain = pending?.blocked === 'uncertain' || (unreachablePending && pending.attempts > 0)
@@ -53,6 +63,9 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
           <Utensils size={22} aria-hidden="true" />
           <strong>{menu?.restaurant.name ?? 'Table ordering'}</strong>
         </div>
+        <select aria-label="Menu language" value={locale} onChange={(event) => setLocale(event.target.value)}>
+          <option value="en">English</option><option value="ur">اردو</option><option value="ur-Latn">Roman Urdu</option>
+        </select>
         <button className="connection" onClick={workspace.reconnect} aria-label="Reconnect to restaurant">
           {reachable === false ? <WifiOff size={15} aria-hidden="true" /> : <Wifi size={15} aria-hidden="true" />}
           {reachable === null ? 'Connecting' : reachable ? 'Connected' : 'Connection lost'}
@@ -91,8 +104,8 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
                       {product.image_url && <img src={product.image_url} alt="" loading="lazy" />}
                       <div className="menu-card-body">
                         <small>{product.category?.name} · Serves {product.serves}</small>
-                        <h2>{product.name}</h2>
-                        {product.description && <p>{product.description}</p>}
+                        <h2 dir={locale === 'ur' ? 'rtl' : 'ltr'}>{product.name}</h2>
+                        {product.description && <p dir={locale === 'ur' ? 'rtl' : 'ltr'}>{product.description}</p>}
                         {!!product.allergens?.length && <p>Allergens listed: {product.allergens.join(', ')}</p>}
                         <div className="menu-card-footer">
                           <strong>{money(product.price_minor, currency)}</strong>
@@ -126,6 +139,10 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
                         <button disabled={!canEdit || !product} aria-label={`Add one ${name}`} onClick={() => changeQuantity(Number(id), 1)}><Plus size={14} /></button>
                       </div>
                     </div>
+                    {product && <ItemOptions product={product} choice={item} currency={currency} disabled={!canEdit}
+                      onChange={(change) => workspace.changeDraft((current) => current[Number(id)] ? {
+                        ...current, [id]: { ...current[Number(id)], ...change(current[Number(id)]) },
+                      } : current)} />}
                     <label className="note-label">
                       Kitchen note for {name}
                       <input maxLength={500} disabled={!!pending} placeholder="Optional instructions" value={item.note ?? ''}
@@ -182,8 +199,9 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
                     setSuggestion('No meal meets this guest count and estimated budget.')
                     return
                   }
-                  workspace.changeDraft(() => meal.draft)
-                  setSuggestion(`Suggested meal added to cart · ${money(meal.cost, currency)} before charges`)
+                  void workspace.changeDraft(() => meal.draft).then((saved) => {
+                    if (saved) setSuggestion(`Suggested meal added to cart · ${money(meal.cost, currency)} before charges`)
+                  })
                 }}>Use suggested meal</button>
                 {suggestion && <p role="status">{suggestion}</p>}
               </section>

@@ -73,8 +73,29 @@ class GuestOrderingTest extends TestCase
         $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
         $this->withToken($staffToken)->postJson('/api/staff/orders/'.$created['id'].'/transition', ['status' => 'preparing'])->assertOk();
         $this->assertDatabaseHas('inventory_balances', ['quantity_base' => 98800]);
-        $this->assertDatabaseHas('inventory_movements', ['kind' => 'consumption', 'quantity_base' => -1200]);
+        $this->assertDatabaseHas('inventory_movements', ['kind' => 'consumption', 'quantity_base' => -1200, 'cost_minor' => 96000]);
         $this->assertDatabaseCount('inventory_movements', 2);
+    }
+
+    public function test_branch_menu_edit_and_customized_order_share_the_same_price(): void
+    {
+        $guest = $this->joinTable();
+        $staff = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])->assertOk()->json('token');
+        $payload = ['branch_available' => true, 'branch_price_minor' => 200000, 'translations' => ['ur' => ['name' => 'چکن کڑاہی']]];
+        $other = Product::query()->where('restaurant_id', '!=', $this->table->restaurant_id)->firstOrFail();
+        $this->withToken($staff)->postJson('/api/staff/menu-editor/'.$other->id, $payload)->assertNotFound();
+        $this->withToken($staff)->postJson('/api/staff/menu-editor/'.$this->product->id, $payload)->assertNoContent();
+        $item = $this->getJson('/api/menu/'.$this->table->public_id)->assertOk()
+            ->assertJsonPath('products.0.translations.0.name', 'چکن کڑاہی')->json('products.0');
+        $modifier = $item['modifier_groups'][0]['options'][0]['id'];
+        $large = collect($item['variations'])->firstWhere('name', 'Large')['id'];
+        $line = ['product_id' => $this->product->id, 'qty' => 1, 'variation_id' => $large, 'modifier_ids' => [$modifier], 'expected_unit_price_minor' => 250000];
+        $order = ['idempotency_key' => (string) Str::uuid(), 'lines' => [$line]];
+        $this->withToken($guest)->postJson('/api/guest/orders', array_replace($order, ['lines' => [array_replace($line, ['modifier_ids' => [$modifier, $modifier]])]]))
+            ->assertUnprocessable();
+        $this->withToken($guest)->postJson('/api/guest/orders', $order)->assertOk()
+            ->assertJsonPath('order.items.0.name_snapshot', 'Chicken Karahi · Large');
+        $this->assertDatabaseHas('order_item_modifiers', ['modifier_id' => $modifier, 'price_delta_minor' => 10000]);
     }
 
     public function test_staff_cannot_open_a_table_from_another_restaurant(): void

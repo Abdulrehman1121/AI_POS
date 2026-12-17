@@ -7,6 +7,7 @@ type Payment = {
   status: string
   amount_minor: number
   change_minor: number
+  refunded_minor?: number | null
   reference: string | null
 }
 
@@ -67,14 +68,17 @@ export function RegistersPanel({ data, token, currency, disabled, run }: {
   </div>
 }
 
-export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClose, onUpdate }: {
-  id: number; token: string; currency: string; restaurant: string; canVerify: boolean
+export function InvoicePanel({ id, token, currency, restaurant, canVerify, canRefund, canPrint, onClose, onUpdate }: {
+  id: number; token: string; currency: string; restaurant: string; canVerify: boolean; canRefund: boolean; canPrint: boolean
   onClose: () => void; onUpdate: () => Promise<void>
 }) {
   const [invoice, setInvoice] = useState<Invoice>()
   const [method, setMethod] = useState('cash')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
+  const [printers, setPrinters] = useState<{ id: number; name: string; is_active: boolean }[]>([])
+  const [refundPayment, setRefundPayment] = useState<number>()
+  const [refundAttempt, setRefundAttempt] = useState<{ amount_minor: number; reason: string; idempotency_key: string }>()
   const [attempt, setAttempt] = useState<{
     method: string; amount_minor: number; tendered_minor?: number; reference?: string; idempotency_key: string
   }>()
@@ -85,6 +89,15 @@ export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClo
       .then(setInvoice).catch((error: unknown) => { if (!request.signal.aborted) setStatus(errorMessage(error)) })
     return () => request.abort()
   }, [id, token])
+
+  useEffect(() => {
+    if (!canPrint || !invoice?.finalized_at) return
+    const request = new AbortController()
+    void api<{ devices: { id: number; name: string; is_active: boolean }[] }>('/staff/printers', token, undefined, request.signal)
+      .then((result) => setPrinters(result.devices))
+      .catch((error: unknown) => { if (!request.signal.aborted) setStatus(errorMessage(error)) })
+    return () => request.abort()
+  }, [canPrint, invoice?.finalized_at, token])
 
   async function update(action: () => Promise<void>) {
     setBusy(true)
@@ -103,14 +116,14 @@ export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClo
   const due = (invoice?.total_minor ?? 0) - (invoice?.paid_minor ?? 0)
 
   function close() {
-    if (attempt || busy) return
+    if (attempt || refundAttempt || busy) return
     onClose()
   }
 
   return <dialog className="staff-dialog invoice-dialog" aria-label="Invoice"
     ref={(element) => { if (element && !element.open) element.showModal() }}
     onCancel={(event) => { event.preventDefault(); close() }}>
-    <div className="staff-card-head"><h2>{invoice?.number ?? 'Invoice'}</h2><button disabled={busy || !!attempt} onClick={close}>Close</button></div>
+    <div className="staff-card-head"><h2>{invoice?.number ?? 'Invoice'}</h2><button disabled={busy || !!attempt || !!refundAttempt} onClick={close}>Close</button></div>
     {status && <p role="status" className="notice">{status}</p>}
     {invoice && <>
       <section className="print-invoice">
@@ -121,7 +134,8 @@ export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClo
         <div className="line"><span>Balance due</span><strong>{money(due, currency)}</strong></div>
         {payments.map((payment) => <div className="line" key={payment.id}>
           <span>{payment.method.toUpperCase()} · {money(payment.amount_minor, currency)}
-            <small>{payment.status.replaceAll('_', ' ')}{payment.change_minor > 0 ? ` · Change ${money(payment.change_minor, currency)}` : ''}</small>
+            <small>{payment.status.replaceAll('_', ' ')}{payment.change_minor > 0 ? ` · Change ${money(payment.change_minor, currency)}` : ''}
+              {(payment.refunded_minor ?? 0) > 0 && ` · Refunded ${money(payment.refunded_minor ?? 0, currency)}`}</small>
           </span>
           {canVerify && payment.status === 'pending_verification' && <button disabled={busy || !!attempt} onClick={() => {
             if (window.confirm(`Verify ${money(payment.amount_minor, currency)} against the payment provider reference ${payment.reference ?? ''}?`)) {
@@ -131,8 +145,46 @@ export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClo
               })
             }
           }}>Verify payment</button>}
+          {canVerify && payment.status === 'pending_verification' &&
+            <button disabled={busy || !!attempt} onClick={() => {
+              const reason = window.prompt('Reason for discarding this unverified payment')
+              if (reason?.trim()) void update(async () => {
+                await api(`/staff/payments/${payment.id}/discard`, token, { reason: reason.trim() }, AbortSignal.timeout(8000))
+                setStatus('Unverified payment discarded.')
+              })
+            }}>Discard unverified payment</button>}
+          {canRefund && invoice.finalized_at && payment.status === 'verified' &&
+            payment.amount_minor > (payment.refunded_minor ?? 0) && <button className="refund-control"
+              disabled={busy || !!attempt || !!refundAttempt} onClick={() => setRefundPayment(payment.id)}>Record refund</button>}
         </div>)}
       </section>
+      {refundPayment !== undefined && <form className="payment-form" onSubmit={(event) => {
+        event.preventDefault()
+        const values = new FormData(event.currentTarget)
+        void update(async () => {
+          const payload = refundAttempt ?? {
+            amount_minor: minor(values.get('refundAmount')),
+            reason: String(values.get('reason')).trim(),
+            idempotency_key: crypto.randomUUID(),
+          }
+          setRefundAttempt(payload)
+          try {
+            await api(`/staff/payments/${refundPayment}/refund`, token, payload, AbortSignal.timeout(8000))
+            setRefundAttempt(undefined)
+            setRefundPayment(undefined)
+            setStatus('Refund recorded.')
+          } catch (error) {
+            if (error instanceof ApiError && [401, 403, 404, 409, 422].includes(error.status)) setRefundAttempt(undefined)
+            throw error
+          }
+        })
+      }}>
+        <label>Refund amount ({currency})<input name="refundAmount" type="number" required min="0.01" step="0.01" readOnly={!!refundAttempt} /></label>
+        <label>Refund reason<input name="reason" required maxLength={255} readOnly={!!refundAttempt} /></label>
+        <p>For digital payments, complete the refund with the provider before recording it here.</p>
+        <button className="primary" disabled={busy}>{refundAttempt ? 'Retry same refund' : 'Confirm refund'}</button>
+        <button type="button" disabled={busy || !!refundAttempt} onClick={() => setRefundPayment(undefined)}>Cancel refund</button>
+      </form>}
       {!invoice.finalized_at && invoice.status !== 'void' && due > pendingMinor && <form className="payment-form" onSubmit={(event) => {
         event.preventDefault()
         const values = new FormData(event.currentTarget)
@@ -165,6 +217,22 @@ export function InvoicePanel({ id, token, currency, restaurant, canVerify, onClo
           <label>Provider reference<input name="reference" maxLength={64} required readOnly={!!attempt} /></label>}
         <button className="primary" disabled={busy}>{attempt ? 'Retry same payment' : 'Record payment'}</button>
       </form>}
+      {invoice.finalized_at && canPrint && printers.some((printer) => printer.is_active) &&
+        <form className="payment-form" onSubmit={(event) => {
+          event.preventDefault()
+          const printerId = Number(new FormData(event.currentTarget).get('printer'))
+          void update(async () => {
+            const job = await api<{ id: number; status: string }>(`/staff/invoices/${id}/receipt`, token,
+              { printer_id: printerId }, AbortSignal.timeout(8000))
+            setStatus(`Receipt job ${job.id} · ${job.status}`)
+          })
+        }}>
+          <label>Receipt printer<select aria-label="Receipt printer" name="printer" required>
+            {printers.filter((printer) => printer.is_active).map((printer) =>
+              <option key={printer.id} value={printer.id}>{printer.name}</option>)}
+          </select></label>
+          <button disabled={busy}>Queue receipt</button>
+        </form>}
       {invoice.finalized_at && <button className="primary" onClick={() => window.print()}>Print receipt</button>}
     </>}
   </dialog>

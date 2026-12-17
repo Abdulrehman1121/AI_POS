@@ -19,3 +19,13 @@ RESTAURANT_DEMO_PASSWORD='your-demo-password' npm run test:edge
 Use `TRIFOLD_TEST_URL` for a different running demo origin and `TRIFOLD_CHROMIUM` for an installed Chromium executable. The browser test uses a first-visit guest context and a local relay that drops every request during the outage. It checks the missing backend order, loads the saved shell, and restores the edge connection. Treat this as an automated browser and edge simulation. A physical router WAN disconnect with a fresh mobile client remains a separate acceptance check.
 
 For database recovery, make a backup on the disposable instance and run `sh scripts/restore/verify.sh FILE.sql`. Inspect the restored counts and integrity checks against the source snapshot.
+
+## Concurrent requests and rollback
+
+Run the concurrency test against a disposable MariaDB installation served by multiple PHP workers.
+
+```sh
+TRIFOLD_TEST_URL=http://localhost:13000 RESTAURANT_DEMO_PASSWORD='your-demo-password' npm run test:concurrency
+```
+
+The suite sends concurrent duplicate order and split requests and races cash payment submissions. For rollback verification in a disposable database, create a temporary `BEFORE INSERT` trigger on `ledger_entries` that raises SQLSTATE 45000. Set `TRIFOLD_EXPECT_LEDGER_FAILURE=1` for the same suite, verify the invoice is open with no payment and that cash movements are unchanged, then remove the trigger.

@@ -41,3 +41,27 @@ For actual recovery, stop writes, preserve the failed deployment, set up a clean
 - A previously loaded menu opens but orders remain pending. Restore access to the edge and keep the original tab open. Check the table session with staff before resubmitting an uncertain order.
 - Cash cannot be recorded. Open a register for the current staff user and confirm the invoice is still outstanding.
 - Deployment behind a corporate resolver rewrites TLS. Build with its trusted CA as the optional BuildKit secret `proxy_ca`. Keep the CA out of application images and leave verification enabled.
+
+### Provision the first owner
+
+After production migrations, create the first restaurant and owner interactively.
+
+```sh
+docker compose run --rm backend php artisan restaurant:provision "Restaurant Name" owner@example.com
+```
+
+For unattended setup pass `--password-file` with a protected file mounted into the command container. The command creates one branch, floor, table, station, register, and stock location. An owner can add the first product from **Edit menu** and authorized staff from **Team**.
+
+### LAN receipt delivery
+
+Configure a private IPv4 ESC/POS printer on TCP 9100 under **Printers**, and enable the optional local worker with `docker compose --profile printer up -d`. Queue a paid receipt from its invoice. **Sent** means the worker wrote the receipt bytes to the connection. Inspect **sending** or **uncertain** jobs and confirm the outcome at the printer before deciding whether to print another copy. A failed connection can be retried from the queue. Browser printing remains available for multilingual receipts.
+
+### Optional order-summary archive
+
+Use a separate Laravel installation behind a trusted HTTPS origin. Configure `TRIFOLD_SYNC_RECEIVE=true` only on that archive. Set matching `TRIFOLD_SYNC_SOURCE_ID` and `TRIFOLD_SYNC_TOKEN` on the selected source edge and its receiver. Use a stable UUID per source and a randomly generated token of at least 32 characters. Keep these values in protected deployment settings. On the source, set `TRIFOLD_SYNC_DESTINATION` to the HTTPS archive origin and schedule this command separately from checkout.
+
+```sh
+php artisan edge-sync:send restaurant-slug
+```
+
+The command sends order number, channel, public order ID and total. Its receiver stores an append-only archive without touching live order, payment or inventory records. A missing acknowledgement leaves events queued with backoff. Keep the same source UUID when retrying or restoring the same edge database. For a new independent edge, use a new source identity. The current receiver configuration accepts one configured source. Multi-entity synchronization remains open.

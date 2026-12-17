@@ -10,6 +10,9 @@ type SalesReport = {
   delivery_minor: number
   verified_payments_minor: number
   verified_payment_count: number
+  recorded_recipe_cost_minor: number
+  movements_without_cost: number
+  approved_expenses_minor: number
 }
 
 type Balance = {
@@ -68,6 +71,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
     ['Verified payments', money(sales.verified_payments_minor, currency)],
     ['Net sales', money(sales.net_sales_minor, currency)],
     ['Verified payment count', sales.verified_payment_count],
+    ['Approved expenses', money(sales.approved_expenses_minor ?? 0, currency)],
     ['Tax', money(sales.tax_minor, currency)],
     ['Service charges', money(sales.service_minor, currency)],
     ['Delivery charges', money(sales.delivery_minor, currency)],
@@ -82,6 +86,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
     {!error && !sales && <p role="status">Loading sales report…</p>}
     {sales && <>
       <p>Ledger activity for {sales.date} · {sales.timezone}</p>
+      <p>Recorded recipe stock cost {money(sales.recorded_recipe_cost_minor ?? 0, currency)} · {sales.movements_without_cost ?? 0} stock movements without historical cost</p>
       <div className="staff-summary">{totals.map(([label, value]) => <div key={label}>
         <span>{label}</span><strong>{value}</strong>
       </div>)}</div>

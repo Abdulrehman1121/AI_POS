@@ -1,20 +1,42 @@
 <?php
 
+use App\Models\ActivityNotification;
 use App\Models\CashRegister;
 use App\Models\CashSession;
 use App\Models\DiningTable;
+use App\Models\Expense;
 use App\Models\FeedbackEntry;
+use App\Models\Floor;
+use App\Models\Ingredient;
+use App\Models\InventoryLocation;
+use App\Models\InventoryMovement;
 use App\Models\Invoice;
+use App\Models\KitchenStation;
 use App\Models\LedgerEntry;
+use App\Models\MenuCategory;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\PrinterDevice;
+use App\Models\PrintJob;
+use App\Models\Product;
+use App\Models\ProductBranchPrice;
+use App\Models\PurchaseOrder;
+use App\Models\Reservation;
 use App\Models\Restaurant;
+use App\Models\Role;
 use App\Models\ServiceRequest;
+use App\Models\Supplier;
+use App\Models\TableSession;
 use App\Models\User;
 use App\Models\WaitingEntry;
+use App\Services\AuditLogger;
 use App\Services\BillingService;
+use App\Services\EdgeOrderArchive;
+use App\Services\NotificationService;
 use App\Services\OrderService;
 use App\Services\PricingService;
+use App\Services\PurchasingService;
+use App\Services\ReceiptSpooler;
 use App\Services\SequenceService;
 use App\Services\TableSessionService;
 use Endroid\QrCode\QrCode;
@@ -28,18 +50,21 @@ use Illuminate\Support\Str;
 
 Route::post('/login', function (Request $r) {
     $v = $r->validate(['email' => 'required|email', 'password' => 'required|string|max:255']);
-    $u = User::where('email', $v['email'])->first();
-    abort_unless($u && $u->is_active && ! $u->two_factor_confirmed_at && Hash::check($v['password'], $u->password), 401, 'Invalid credentials or unsupported authentication mode.');
-    abort_unless($u->restaurant_id && $u->branch_id, 403, 'Branch assignment required.');
 
-    $restaurant = Restaurant::query()->whereKey($u->restaurant_id)->where('status', 'active')->firstOrFail();
+    return DB::transaction(function () use ($v) {
+        $u = User::where('email', $v['email'])->lockForUpdate()->first();
+        abort_unless($u && $u->is_active && ! $u->two_factor_confirmed_at && Hash::check($v['password'], $u->password), 401, 'Invalid credentials or unsupported authentication mode.');
+        abort_unless($u->restaurant_id && $u->branch_id, 403, 'Branch assignment required.');
 
-    return [
-        'token' => $u->createToken('terminal', ['*'], now()->addHours(8))->plainTextToken,
-        'user' => $u,
-        'permissions' => $u->permissionSlugs(),
-        'restaurant' => $restaurant->only(['name', 'currency']),
-    ];
+        $restaurant = Restaurant::query()->whereKey($u->restaurant_id)->where('status', 'active')->firstOrFail();
+
+        return [
+            'token' => $u->createToken('terminal', ['*'], now()->addHours(8))->plainTextToken,
+            'user' => $u,
+            'permissions' => $u->permissionSlugs(),
+            'restaurant' => $restaurant->only(['name', 'currency']),
+        ];
+    }, 3);
 })->middleware('throttle:5,1');
 
 $table = function (string $qr): DiningTable {
@@ -65,7 +90,7 @@ Route::post('/menu/{qr}/join', function (Request $r, $qr) use ($table) {
     return ['token' => $j['token']];
 })->middleware('throttle:30,1,table-join:');
 $guest = fn (Request $r) => app(TableSessionService::class)->authenticate((string) $r->bearerToken());
-$lines = ['lines' => 'required|array|min:1|max:40', 'lines.*' => 'array:product_id,qty,note,expected_unit_price_minor', 'lines.*.product_id' => 'required|integer|min:1', 'lines.*.qty' => 'required|integer|min:1|max:50', 'lines.*.note' => 'nullable|string|max:500', 'lines.*.expected_unit_price_minor' => 'sometimes|integer|min:0|max:4294967295', 'idempotency_key' => 'required|uuid'];
+$lines = ['lines' => 'required|array|min:1|max:40', 'lines.*' => 'array:product_id,qty,note,expected_unit_price_minor,variation_id,modifier_ids', 'lines.*.product_id' => 'required|integer|min:1', 'lines.*.qty' => 'required|integer|min:1|max:50', 'lines.*.note' => 'nullable|string|max:500', 'lines.*.variation_id' => 'sometimes|integer|min:1', 'lines.*.modifier_ids' => 'sometimes|array|max:30', 'lines.*.modifier_ids.*' => 'integer|min:1', 'lines.*.expected_unit_price_minor' => 'sometimes|integer|min:0|max:4294967295', 'idempotency_key' => 'required|uuid'];
 Route::post('/guest/orders', function (Request $r) use ($guest, $lines) {
     $g = $guest($r);
     $s = $g['session'];
@@ -76,13 +101,27 @@ Route::post('/guest/orders', function (Request $r) use ($guest, $lines) {
 Route::get('/guest/orders', function (Request $r) use ($guest) {
     $s = $guest($r)['session'];
 
-    return Order::where('table_session_id', $s->id)->with('items')->get();
+    return Order::where('table_session_id', $s->id)->with('items.modifiers')->get();
 })->middleware('throttle:300,1,guest-order-read:');
-Route::post('/guest/service', function (Request $r) use ($guest) {
-    $s = $guest($r)['session'];
-    $v = $r->validate(['type' => 'required|in:waiter,water,tissues,cutlery,bill,assistance']);
+Route::post('/guest/service', function (Request $request, NotificationService $notifications) use ($guest) {
+    $session = $guest($request)['session'];
+    $data = $request->validate(['type' => 'required|in:waiter,water,tissues,cutlery,bill,assistance']);
 
-    return ServiceRequest::firstOrCreate($v + ['restaurant_id' => $s->restaurant_id, 'branch_id' => $s->branch_id, 'dining_table_id' => $s->dining_table_id, 'table_session_id' => $s->id, 'status' => 'open']);
+    return DB::transaction(function () use ($session, $data, $notifications) {
+        $locked = TableSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+        abort_if($locked->status !== 'open' || $locked->expires_at?->isPast(), 401, 'This table session has expired.');
+        $call = ServiceRequest::firstOrCreate($data + [
+            'restaurant_id' => $locked->restaurant_id, 'branch_id' => $locked->branch_id,
+            'dining_table_id' => $locked->dining_table_id, 'table_session_id' => $locked->id, 'status' => 'open',
+        ]);
+        if ($call->wasRecentlyCreated) {
+            $table = DiningTable::query()->findOrFail($locked->dining_table_id);
+            $notifications->send($locked->restaurant_id, $locked->branch_id, 'service.requested',
+                ucfirst($call->type).' requested · '.$table->name, role: 'waiter', data: ['service_request_id' => $call->id]);
+        }
+
+        return $call;
+    }, 3);
 })->middleware('throttle:100,1,guest-service:');
 Route::post('/guest/feedback', function (Request $request) use ($guest) {
     $session = $guest($request)['session'];
@@ -96,7 +135,26 @@ Route::post('/guest/feedback', function (Request $request) use ($guest) {
 
     return response()->json(['id' => $entry->id], 201);
 })->middleware('throttle:30,1,guest-feedback:');
-Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () use ($lines) {
+Route::post('/edge-sync/orders', function (Request $request, EdgeOrderArchive $archive) {
+    abort_unless(config('edge_sync.receive'), 404);
+    $token = (string) config('edge_sync.token');
+    abort_unless(strlen($token) >= 32 && hash_equals($token, (string) $request->bearerToken()), 401);
+    $data = $request->validate([
+        'source_id' => 'required|uuid',
+        'events' => 'required|array|min:1|max:50',
+        'events.*' => 'array:sequence,public_id,number,total_minor,channel',
+        'events.*.sequence' => 'required|integer|min:1',
+        'events.*.public_id' => 'required|uuid',
+        'events.*.number' => 'required|string|max:64',
+        'events.*.total_minor' => 'required|integer|min:0|max:4294967295',
+        'events.*.channel' => 'required|in:qr,pos,takeaway,pickup,delivery,phone,online,walkin',
+    ]);
+    abort_unless(hash_equals((string) config('edge_sync.source_id'), $data['source_id']), 403);
+
+    return ['accepted' => $archive->receive($data['source_id'], $data['events'])];
+})->middleware('throttle:120,1,edge-sync:');
+
+Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function () use ($lines) {
     $staff = function (Request $r, string $permission) {
         $u = $r->user();
         abort_unless($u->is_active && $u->restaurant_id && $u->branch_id && $u->hasPermission($permission), 403);
@@ -116,6 +174,73 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
 
         return $pricing->menu(Restaurant::query()->findOrFail($user->restaurant_id), (int) $user->branch_id);
     });
+    Route::get('/staff/menu-editor', function (Request $request) use ($staff) {
+        $user = $staff($request, 'menu.manage');
+        $overrides = ProductBranchPrice::query()->where('branch_id', $user->branch_id)->get()->keyBy('product_id');
+
+        return Product::query()->where('restaurant_id', $user->restaurant_id)
+            ->orderBy('name')->with('translations')->get()->map(fn (Product $product) => [
+                'id' => $product->id,
+                'name' => $product->name,
+                'price_minor' => $product->price_minor,
+                'branch_price_minor' => $overrides->get($product->id)?->price_minor,
+                'station_id' => $overrides->get($product->id)?->station_id,
+                'branch_available' => $overrides->get($product->id)?->is_available ?? true,
+                'translations' => $product->translations,
+            ]);
+    });
+    Route::post('/staff/menu-editor', function (Request $request, AuditLogger $audit) use ($staff) {
+        $user = $staff($request, 'menu.manage');
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'description' => 'nullable|string|max:1000',
+            'price_minor' => 'required|integer|min:0|max:99999999', 'serves' => 'required|integer|min:1|max:100',
+        ]);
+        $slug = Str::slug($data['name']) ?: 'dish-'.Str::lower(Str::random(10));
+
+        return DB::transaction(function () use ($user, $data, $slug, $audit) {
+            Restaurant::query()->whereKey($user->restaurant_id)->lockForUpdate()->firstOrFail();
+            abort_if(Product::withTrashed()->where('restaurant_id', $user->restaurant_id)->where('slug', $slug)->exists(), 409, 'A dish already uses this name.');
+            $category = MenuCategory::query()->firstOrCreate(
+                ['restaurant_id' => $user->restaurant_id, 'slug' => 'mains'],
+                ['name' => 'Main menu', 'service_role' => 'main'],
+            );
+            $dish = Product::query()->create($data + [
+                'restaurant_id' => $user->restaurant_id, 'category_id' => $category->id,
+                'public_id' => Str::uuid(), 'slug' => $slug,
+            ]);
+            $audit->log((int) $user->restaurant_id, $user->id, 'menu.dish_created', 'product', (int) $dish->id);
+
+            return ['id' => $dish->id];
+        }, 3);
+    });
+    Route::post('/staff/menu-editor/{id}', function (Request $request, int $id) use ($staff, $scope) {
+        $user = $staff($request, 'menu.manage');
+        $data = $request->validate([
+            'branch_price_minor' => 'present|nullable|integer|min:0|max:99999999',
+            'branch_available' => 'required|boolean',
+            'station_id' => 'sometimes|nullable|integer|min:1',
+            'translations' => 'sometimes|array:ur,ur-Latn',
+            'translations.*' => 'required|array:name,description',
+            'translations.*.name' => 'required|string|max:120',
+            'translations.*.description' => 'nullable|string|max:1000',
+        ]);
+        if (isset($data['station_id'])) {
+            $scope(KitchenStation::class, $user)->where('is_active', true)->findOrFail($data['station_id']);
+        }
+        DB::transaction(function () use ($id, $user, $data) {
+            $product = Product::query()->where('restaurant_id', $user->restaurant_id)->lockForUpdate()->findOrFail($id);
+            $override = ['price_minor' => $data['branch_price_minor'], 'is_available' => $data['branch_available']];
+            if (array_key_exists('station_id', $data)) {
+                $override['station_id'] = $data['station_id'];
+            }
+            ProductBranchPrice::query()->updateOrCreate(['product_id' => $product->id, 'branch_id' => $user->branch_id], $override);
+            foreach ($data['translations'] ?? [] as $locale => $translation) {
+                $product->translations()->updateOrCreate(['locale' => $locale], $translation);
+            }
+        });
+
+        return response()->noContent();
+    });
     Route::get('/staff/tables', function (Request $r) use ($staff, $scope) {
         return $scope(DiningTable::class, $staff($r, 'tables.session'))->get();
     });
@@ -134,6 +259,12 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
 
         return response()->noContent();
     });
+    Route::post('/staff/tables/{id}/renew-access', function (Request $request, int $id, TableSessionService $sessions) use ($staff, $scope) {
+        $user = $staff($request, 'tables.session');
+        $table = $scope(DiningTable::class, $user)->findOrFail($id);
+
+        return ['pin' => $sessions->renewAccess($table, (int) $user->id)];
+    });
     Route::post('/staff/tables/{id}/available', function (Request $request, int $id, TableSessionService $sessions) use ($staff, $scope) {
         $user = $staff($request, 'tables.session');
         $sessions->markAvailable($scope(DiningTable::class, $user)->findOrFail($id));
@@ -147,12 +278,14 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
 
         return ['image' => $qr->getDataUri(), 'url' => $url];
     });
-    Route::get('/staff/orders', fn (Request $r) => $scope(Order::class, $staff($r, 'orders.view'))->with(['items', 'table:id,name', 'invoices' => fn ($query) => $query->where('status', '!=', 'void')])
+    Route::get('/staff/orders', fn (Request $r) => $scope(Order::class, $staff($r, 'orders.view'))->with(['items.modifiers', 'table:id,name', 'invoices' => fn ($query) => $query->where('status', '!=', 'void')])
         ->latest()->limit(100)->get());
     Route::post('/staff/orders', function (Request $r) use ($staff, $lines) {
         $u = $staff($r, 'orders.create');
 
-        return app(OrderService::class)->place($r->validate($lines) + ['restaurant_id' => $u->restaurant_id, 'branch_id' => $u->branch_id, 'channel' => 'pos'], $u);
+        $checkout = $r->validate($lines + ['coupon' => 'nullable|alpha_dash:ascii|max:32']);
+
+        return app(OrderService::class)->place($checkout + ['restaurant_id' => $u->restaurant_id, 'branch_id' => $u->branch_id, 'channel' => 'pos'], $u);
     });
     Route::post('/staff/orders/{id}/transition', function (Request $r, $id) use ($staff, $scope) {
         $v = $r->validate(['status' => 'required|in:accepted,preparing,ready,served,cancelled', 'item_ids' => 'sometimes|array', 'item_ids.*' => 'integer']);
@@ -168,7 +301,7 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
         return app(BillingService::class)->openForOrder($scope(Order::class, $u)->findOrFail($id), $u);
     });
     Route::get('/staff/invoices/{id}', function (Request $request, int $id) use ($staff, $scope) {
-        return $scope(Invoice::class, $staff($request, 'payments.record'))->with('lines', 'payments')->findOrFail($id);
+        return $scope(Invoice::class, $staff($request, 'payments.record'))->with(['lines', 'payments' => fn ($query) => $query->withSum('refunds as refunded_minor', 'amount_minor')])->findOrFail($id);
     });
     Route::post('/staff/orders/{id}/split', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
         $user = $staff($request, 'payments.record');
@@ -177,6 +310,135 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
         $parts = array_map(fn (int $guest) => ['label' => 'Guest '.$guest], range(1, (int) $data['guests']));
 
         return $billing->split($order, 'by_person', $parts, $user);
+    });
+    Route::post('/staff/orders/{id}/void-bill', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
+        $user = $staff($request, 'payments.refund');
+        $data = $request->validate(['reason' => 'required|string|max:255']);
+        $billing->voidBill($scope(Order::class, $user)->findOrFail($id), $user, $data['reason']);
+
+        return response()->noContent();
+    });
+    Route::post('/staff/payments/{id}/discard', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
+        $user = $staff($request, 'payments.verify');
+        $data = $request->validate(['reason' => 'required|string|max:255']);
+
+        return $billing->discardPendingPayment($scope(Payment::class, $user)->findOrFail($id), $user, $data['reason']);
+    });
+    Route::post('/staff/payments/{id}/refund', function (Request $request, int $id, BillingService $billing) use ($staff, $scope) {
+        $user = $staff($request, 'payments.refund');
+        $data = $request->validate([
+            'amount_minor' => 'required|integer|min:1|max:99999999',
+            'reason' => 'required|string|max:255',
+            'idempotency_key' => 'required|uuid',
+        ]);
+
+        return $billing->refund($scope(Payment::class, $user)->findOrFail($id), $data + ['financial_only' => true], $user);
+    });
+    Route::get('/staff/floor-plan', function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'tables.manage');
+
+        return [
+            'floors' => $scope(Floor::class, $user)->orderBy('sort')->get(['id', 'name']),
+            'tables' => $scope(DiningTable::class, $user)->orderBy('number')->get(),
+        ];
+    });
+    Route::post('/staff/floor-plan/floors', function (Request $request) use ($staff) {
+        $user = $staff($request, 'tables.manage');
+        $data = $request->validate(['name' => 'required|string|max:120']);
+
+        return Floor::query()->firstOrCreate($data + ['restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id]);
+    });
+    Route::post('/staff/floor-plan/tables/{id?}', function (Request $request, ?int $id = null) use ($staff, $scope) {
+        $user = $staff($request, 'tables.manage');
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'number' => 'required|string|max:16',
+            'floor_id' => 'required|integer|min:1', 'capacity' => 'required|integer|min:1|max:100',
+            'shape' => 'required|in:rect,round',
+            'pos_x' => 'required|integer|min:0|max:4000', 'pos_y' => 'required|integer|min:0|max:4000',
+        ]);
+        $scope(Floor::class, $user)->findOrFail($data['floor_id']);
+
+        return DB::transaction(function () use ($scope, $user, $id, $data) {
+            $query = $scope(DiningTable::class, $user);
+            $duplicate = (clone $query)->where('number', $data['number']);
+            if ($id !== null) {
+                $duplicate->whereKeyNot($id);
+            }
+            abort_if($duplicate->exists(), 422, 'A table already uses this number.');
+            if ($id === null) {
+                return DiningTable::query()->create($data + [
+                    'restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id,
+                    'public_id' => Str::random(48),
+                ]);
+            }
+            $table = $query->lockForUpdate()->findOrFail($id);
+            abort_if(Reservation::query()->where('dining_table_id', $id)->where('status', 'booked')
+                ->where('ends_at', '>', now())->where('party_size', '>', $data['capacity'])->exists(),
+                422, 'An upcoming reservation needs the current table capacity.');
+            $table->update($data);
+
+            return $table;
+        }, 3);
+    });
+    Route::get('/staff/reservations', function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'reservations.manage');
+
+        return [
+            'reservations' => $scope(Reservation::class, $user)->where('ends_at', '>', now()->subDay())->orderBy('starts_at')->limit(100)->get(),
+            'tables' => $scope(DiningTable::class, $user)->where('occupancy', '!=', 'out_of_service')->orderBy('number')->get(['id', 'name', 'capacity']),
+            'timezone' => Restaurant::query()->findOrFail($user->restaurant_id)->timezone,
+        ];
+    });
+    Route::post('/staff/reservations', function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'reservations.manage');
+        $data = $request->validate([
+            'guest_name' => 'required|string|max:120', 'party_size' => 'required|integer|min:1|max:100',
+            'dining_table_id' => 'required|integer|min:1',
+            'starts_at' => 'required|date_format:Y-m-d\TH:i', 'ends_at' => 'required|date_format:Y-m-d\TH:i|after:starts_at',
+        ]);
+        $timezone = Restaurant::query()->findOrFail($user->restaurant_id)->timezone;
+        $data['starts_at'] = Carbon::parse($data['starts_at'], $timezone)->setTimezone(config('app.timezone'));
+        $data['ends_at'] = Carbon::parse($data['ends_at'], $timezone)->setTimezone(config('app.timezone'));
+        abort_if($data['ends_at']->isPast(), 422, 'Choose a reservation period that has not ended.');
+
+        return DB::transaction(function () use ($scope, $user, $data) {
+            $table = $scope(DiningTable::class, $user)->lockForUpdate()->findOrFail($data['dining_table_id']);
+            abort_if($table->capacity < $data['party_size'] || $table->occupancy === 'out_of_service', 422, 'Choose a suitable table.');
+            $bookings = $scope(Reservation::class, $user)->where('dining_table_id', $table->id)->where('status', 'booked');
+            $existing = (clone $bookings)->where('starts_at', $data['starts_at'])->where('ends_at', $data['ends_at'])
+                ->where('guest_name', $data['guest_name'])->where('party_size', $data['party_size'])->first();
+            if ($existing) {
+                return $existing;
+            }
+            abort_if($bookings->where('starts_at', '<', $data['ends_at'])->where('ends_at', '>', $data['starts_at'])->exists(),
+                409, 'This table is already booked during that period.');
+
+            return Reservation::query()->create($data + ['restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id]);
+        }, 3);
+    });
+    Route::post('/staff/reservations/{id}/cancel', function (Request $request, int $id) use ($staff, $scope) {
+        $user = $staff($request, 'reservations.manage');
+        $booking = $scope(Reservation::class, $user)->findOrFail($id);
+        abort_if($booking->status !== 'cancelled' && ! $scope(Reservation::class, $user)
+            ->whereKey($id)->where('status', 'booked')->update(['status' => 'cancelled']), 409, 'Only a booking can be cancelled.');
+
+        return response()->noContent();
+    });
+    Route::post('/staff/reservations/{id}/seat', function (Request $request, int $id, TableSessionService $sessions) use ($staff, $scope) {
+        $user = $staff($request, 'reservations.manage');
+        $staff($request, 'tables.session');
+
+        return DB::transaction(function () use ($scope, $user, $id, $sessions) {
+            $booking = $scope(Reservation::class, $user)->findOrFail($id);
+            $table = $scope(DiningTable::class, $user)->lockForUpdate()->findOrFail($booking->dining_table_id);
+            $booking = $scope(Reservation::class, $user)->lockForUpdate()->findOrFail($id);
+            abort_unless($booking->status === 'booked' && $booking->starts_at->lte(now()->addMinutes(15)) && $booking->ends_at->isFuture(),
+                422, 'This booking is outside its seating window.');
+            $opened = $sessions->open($table, $user->id, (int) $booking->party_size, true, (int) $booking->id);
+            $booking->update(['status' => 'seated']);
+
+            return ['session_id' => $opened['session']->id, 'pin' => $opened['pin']];
+        }, 3);
     });
     Route::get('/staff/waitlist', function (Request $request) use ($staff, $scope) {
         return $scope(WaitingEntry::class, $staff($request, 'waitlist.manage'))
@@ -234,8 +496,15 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
         $collected = $scope(Payment::class, $user)->where('status', 'verified')
             ->where('verified_at', '>=', $from)->where('verified_at', '<', $until);
 
+        $stock = $scope(InventoryMovement::class, $user)->whereIn('kind', ['consumption', 'restoration'])
+            ->where('created_at', '>=', $from)->where('created_at', '<', $until);
+
         return [
             'date' => $date->toDateString(), 'timezone' => $timezone,
+            'recorded_recipe_cost_minor' => (int) (clone $stock)->sum('cost_minor'),
+            'movements_without_cost' => $stock->whereNull('cost_minor')->count(),
+            'approved_expenses_minor' => (int) $scope(Expense::class, $user)->where('status', 'approved')
+                ->whereDate('spent_on', $date->toDateString())->sum('amount_minor'),
             'net_sales_minor' => (int) $total->get('revenue'),
             'tax_minor' => (int) $total->get('tax'),
             'service_minor' => (int) $total->get('service'),
@@ -258,6 +527,113 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
             ->select('balances.id', 'locations.name as location', 'ingredients.name as ingredient',
                 'ingredients.reorder_level', 'units.code as unit', 'balances.quantity_base')
             ->orderBy('ingredients.name')->orderBy('locations.name')->get();
+    });
+    $operationalRoles = ['cashier', 'waiter', 'receptionist', 'chef', 'kitchen_staff', 'inventory_manager',
+        'purchasing_manager', 'accountant', 'delivery_staff', 'cleaning_staff', 'marketing_manager'];
+    $branchStaff = fn (User $user) => $scope(User::class, $user)
+        ->whereHas('role', fn ($query) => $query->where('is_system', true)->whereNull('restaurant_id')->whereIn('slug', $operationalRoles));
+
+    Route::get('/staff/team', function (Request $request) use ($staff, $branchStaff, $operationalRoles) {
+        $user = $staff($request, 'staff.manage');
+
+        return [
+            'members' => $branchStaff($user)->with('role:id,name,slug')->orderBy('name')->get(['id', 'name', 'email', 'role_id', 'is_active']),
+            'roles' => Role::query()->where('is_system', true)->whereNull('restaurant_id')->whereIn('slug', $operationalRoles)
+                ->orderBy('name')->get(['name', 'slug']),
+        ];
+    });
+    $passwordRules = ['required', 'string', 'min:12', function ($attribute, $value, $fail) {
+        if (strlen($value) > 72 || str_contains($value, "\0")) {
+            $fail('Use a password of no more than 72 bytes and no null bytes.');
+        }
+    }];
+    Route::post('/staff/team', function (Request $request, AuditLogger $audit) use ($staff, $operationalRoles, $passwordRules) {
+        $user = $staff($request, 'staff.manage');
+        $request->merge(['email' => Str::lower(trim((string) $request->input('email')))]);
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'email' => 'required|email|max:255|unique:users,email',
+            'password' => $passwordRules, 'role' => 'required|string|in:'.implode(',', $operationalRoles),
+        ]);
+        $role = Role::query()->where('is_system', true)->whereNull('restaurant_id')->where('slug', $data['role'])->firstOrFail();
+
+        return DB::transaction(function () use ($user, $data, $role, $audit) {
+            $member = User::query()->create([
+                'restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id, 'role_id' => $role->id,
+                'name' => $data['name'], 'email' => $data['email'], 'password' => $data['password'], 'public_id' => Str::uuid(),
+            ]);
+            $audit->log((int) $user->restaurant_id, $user->id, 'staff.created', 'user', (int) $member->id);
+
+            return ['id' => $member->id];
+        });
+    });
+    Route::post('/staff/team/{id}/access', function (Request $request, int $id, AuditLogger $audit) use ($staff, $branchStaff) {
+        $user = $staff($request, 'staff.manage');
+        $data = $request->validate(['active' => 'required|boolean']);
+        DB::transaction(function () use ($user, $id, $data, $branchStaff, $audit) {
+            $member = $branchStaff($user)->lockForUpdate()->findOrFail($id);
+            if (! $data['active']) {
+                abort_if(CashSession::query()->where('user_id', $member->id)->where('status', 'open')->exists(),
+                    422, 'Close this employee’s register before revoking access.');
+                $member->tokens()->delete();
+            }
+            if ((bool) $data['active'] !== $member->is_active) {
+                $member->update(['is_active' => $data['active']]);
+                $audit->log((int) $user->restaurant_id, $user->id, 'staff.access_updated', 'user', (int) $member->id, ['active' => $member->is_active]);
+            }
+        }, 3);
+
+        return response()->noContent();
+    });
+    Route::post('/staff/team/{id}/password', function (Request $request, int $id, AuditLogger $audit) use ($staff, $branchStaff, $passwordRules) {
+        $user = $staff($request, 'staff.manage');
+        $data = $request->validate(['password' => $passwordRules]);
+        DB::transaction(function () use ($user, $id, $data, $branchStaff, $audit) {
+            $member = $branchStaff($user)->lockForUpdate()->findOrFail($id);
+            $member->update(['password' => $data['password']]);
+            $member->tokens()->delete();
+            $audit->log((int) $user->restaurant_id, $user->id, 'staff.password_reset', 'user', (int) $member->id);
+        }, 3);
+
+        return response()->noContent();
+    });
+    Route::get('/staff/purchases', function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'purchases.manage');
+
+        return [
+            'orders' => $scope(PurchaseOrder::class, $user)->latest('id')->limit(100)->get(),
+            'suppliers' => Supplier::query()->where('restaurant_id', $user->restaurant_id)->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'ingredients' => Ingredient::query()->where('restaurant_id', $user->restaurant_id)->orderBy('name')->get(['id', 'name']),
+            'locations' => $scope(InventoryLocation::class, $user)->orderBy('name')->get(['id', 'name']),
+        ];
+    });
+    Route::post('/staff/suppliers', function (Request $request) use ($staff) {
+        $user = $staff($request, 'purchases.manage');
+        $data = $request->validate(['name' => 'required|string|max:120']);
+
+        return Supplier::query()->firstOrCreate(['restaurant_id' => $user->restaurant_id, 'name' => $data['name']]);
+    });
+    Route::post('/staff/purchases', function (Request $request, PurchasingService $purchasing) use ($staff) {
+        $user = $staff($request, 'purchases.manage');
+        $data = $request->validate([
+            'supplier_id' => 'required|integer|min:1', 'idempotency_key' => 'required|uuid',
+            'lines' => 'required|array|min:1|max:30', 'lines.*' => 'array:ingredient_id,quantity_base,unit_cost_minor',
+            'lines.*.ingredient_id' => 'required|integer|min:1|distinct',
+            'lines.*.quantity_base' => 'required|integer|min:1|max:1000000',
+            'lines.*.unit_cost_minor' => 'required|integer|min:0|max:1000000',
+        ]);
+
+        return $purchasing->create($user, $data);
+    });
+    Route::post('/staff/purchases/{id}/approve', function (Request $request, int $id, PurchasingService $purchasing) use ($staff, $scope) {
+        $user = $staff($request, 'purchases.manage');
+
+        return $purchasing->approve($scope(PurchaseOrder::class, $user)->findOrFail($id), $user);
+    });
+    Route::post('/staff/purchases/{id}/receive', function (Request $request, int $id, PurchasingService $purchasing) use ($staff, $scope) {
+        $user = $staff($request, 'purchases.manage');
+        $data = $request->validate(['location_id' => 'required|integer|min:1', 'expires_on' => 'nullable|date_format:Y-m-d']);
+
+        return $purchasing->receive($scope(PurchaseOrder::class, $user)->findOrFail($id), $user, (int) $data['location_id'], $data['expires_on'] ?? null);
     });
     Route::get('/staff/feedback', function (Request $request) use ($staff, $scope) {
         return $scope(FeedbackEntry::class, $staff($request, 'feedback.manage'))
@@ -294,6 +670,78 @@ Route::middleware(['auth:sanctum', 'throttle:300,1,staff:'])->group(function () 
         $u = $staff($r, 'payments.verify');
 
         return app(BillingService::class)->verify($scope(Payment::class, $u)->findOrFail($id), $u);
+    });
+    Route::get('/staff/printers', function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'printers.manage');
+        $devices = $scope(PrinterDevice::class, $user)->orderBy('name')->get(['id', 'name', 'is_active']);
+        $jobs = PrintJob::query()->where('restaurant_id', $user->restaurant_id)->whereIn('printer_id', $devices->pluck('id'))
+            ->latest('id')->limit(50)->get(['id', 'printer_id', 'kind', 'status', 'attempts', 'last_error', 'created_at']);
+
+        return ['devices' => $devices, 'jobs' => $jobs];
+    });
+    Route::post('/staff/printers', function (Request $request) use ($staff) {
+        $user = $staff($request, 'settings.manage');
+        $data = $request->validate(['name' => 'required|string|max:120', 'host' => 'required|ipv4']);
+        abort_unless(ReceiptSpooler::isLocalPrinter($data['host']), 422, 'Use a private LAN IPv4 address.');
+
+        return PrinterDevice::query()->firstOrCreate(
+            ['restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id, 'host' => $data['host'], 'port' => 9100],
+            ['name' => $data['name'], 'kind' => 'network'],
+        );
+    });
+    Route::post('/staff/print-jobs/{id}/retry', function (Request $request, int $id) use ($staff, $scope) {
+        $user = $staff($request, 'printers.manage');
+        $deviceIds = $scope(PrinterDevice::class, $user)->select('id');
+        $job = PrintJob::query()->where('restaurant_id', $user->restaurant_id)->whereIn('printer_id', $deviceIds)->findOrFail($id);
+        abort_unless(PrintJob::query()->whereKey($job->id)->where('status', 'failed')
+            ->update(['status' => 'queued', 'last_error' => null]), 409, 'Only a failed connection can be retried safely.');
+
+        return response()->noContent();
+    });
+    Route::post('/staff/invoices/{id}/receipt', function (Request $request, int $id, ReceiptSpooler $spooler) use ($staff, $scope) {
+        $user = $staff($request, 'printers.manage');
+        $data = $request->validate(['printer_id' => 'required|integer|min:1']);
+        $invoice = $scope(Invoice::class, $user)->findOrFail($id);
+        $printer = $scope(PrinterDevice::class, $user)->findOrFail($data['printer_id']);
+        $job = $spooler->enqueue($invoice, $printer);
+
+        return $job->only(['id', 'status']);
+    });
+    Route::get('/staff/kitchen/stations', function (Request $request) use ($staff, $scope) {
+        $permission = $request->user()->hasPermission('kitchen.view') ? 'kitchen.view' : 'menu.manage';
+
+        return $scope(KitchenStation::class, $staff($request, $permission))->where('is_active', true)
+            ->orderBy('sort')->orderBy('name')->get(['id', 'name']);
+    });
+    Route::post('/staff/kitchen/stations', function (Request $request) use ($staff) {
+        $user = $staff($request, 'menu.manage');
+        $data = $request->validate(['name' => 'required|string|max:120', 'code' => 'required|alpha_dash:ascii|max:32']);
+        $station = KitchenStation::query()->firstOrCreate(
+            ['restaurant_id' => $user->restaurant_id, 'branch_id' => $user->branch_id, 'code' => Str::upper($data['code'])],
+            ['name' => $data['name']],
+        );
+        abort_if($station->name !== $data['name'], 409, 'This branch already uses that station code.');
+
+        return $station;
+    });
+    $branchAlerts = function (Request $request) use ($staff, $scope) {
+        $user = $staff($request, 'dashboard.view');
+        $alerts = $scope(ActivityNotification::class, $user)->where('audience', 'staff');
+        if (! in_array($user->role?->slug, ['owner', 'general_manager', 'branch_manager'], true)) {
+            $alerts->where(fn ($query) => $query->whereNull('role_slug')->orWhere('role_slug', $user->role?->slug));
+        }
+
+        return $alerts;
+    };
+    require __DIR__.'/staff-commercial.php';
+
+    Route::get('/staff/notifications', fn (Request $request) => $branchAlerts($request)->latest('id')->limit(50)
+        ->get(['id', 'title', 'body', 'severity', 'created_at', 'acknowledged_at']));
+    Route::post('/staff/notifications/{id}/acknowledge', function (Request $request, int $id) use ($branchAlerts) {
+        $alert = $branchAlerts($request)->findOrFail($id);
+        $branchAlerts($request)->whereKey($alert->id)->whereNull('acknowledged_at')->update(['acknowledged_at' => now()]);
+
+        return response()->noContent();
     });
     Route::get('/staff/service', fn (Request $r) => $scope(ServiceRequest::class, $staff($r, 'service.manage'))->where('status', 'open')->get());
     Route::post('/staff/service/{id}/complete', function (Request $r, $id) use ($staff, $scope) {

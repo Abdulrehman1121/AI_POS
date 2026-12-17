@@ -1,3 +1,4 @@
+import { itemPrice } from './itemPrice'
 import { liveQuery } from 'dexie'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, errorMessage } from '../api'
@@ -168,22 +169,30 @@ export function useGuestWorkspace(qr: string) {
     finally { setBusy(false) }
   }
 
-  const changeDraft = (change: (value: Draft) => Draft) => {
-    void updateGuest(qr, (state) => state.pending ? state : { ...state, draft: change(state.draft ?? {}) })
-      .catch((error: unknown) => setMessage(errorMessage(error)))
+  const changeDraft = async (change: (value: Draft) => Draft) => {
+    try {
+      await updateGuest(qr, (state) => {
+        if (state.pending) throw new Error('Resolve the pending order before editing your cart.')
+        return { ...state, draft: change(state.draft ?? {}) }
+      })
+      return true
+    } catch (error) {
+      setMessage(errorMessage(error))
+      return false
+    }
   }
 
   const order = () => run(async () => {
     if (!device || !menu) return
     const idempotencyKey = crypto.randomUUID()
-    const prices = new Map(menu.products.map((product) => [product.id, product.price_minor]))
+    const products = new Map(menu.products.map((product) => [product.id, product]))
     await updateGuest(qr, (state) => {
       if (state.pending) return state
       const lines = Object.entries(state.draft ?? {}).map(([id, item]) => {
         const idNumber = Number(id)
-        const price = prices.get(idNumber)
-        if (price === undefined) throw new Error('Remove items that are no longer on the menu.')
-        return { product_id: idNumber, ...item, expected_unit_price_minor: price }
+        const product = products.get(idNumber)
+        if (product === undefined) throw new Error('Remove items that are no longer on the menu.')
+        return { product_id: idNumber, ...item, expected_unit_price_minor: itemPrice(product, item) }
       })
       if (!lines.length || lines.length > 40) throw new Error('An order can contain 1 to 40 distinct dishes.')
       return {

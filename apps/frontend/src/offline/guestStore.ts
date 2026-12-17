@@ -4,12 +4,21 @@ export type Product = {
   id: number
   name: string
   price_minor: number
+  base_price_minor?: number
+  default_variation_id?: number | null
+  variations?: MenuOption[]
+  modifier_groups?: ModifierGroup[]
+  translations?: { locale: string; name: string; description: string | null }[]
   serves: number
   description: string | null
   category: { name: string; service_role: string } | null
   allergens: string[] | null
   image_url?: string | null
 }
+
+export type MenuOption = { id: number; name: string; price_delta_minor: number }
+export type ModifierGroup = { id: number; name: string; minimum: number; maximum: number; options: MenuOption[] }
+export type ItemChoice = { variation_id?: number; modifier_ids?: number[] }
 
 export type Menu = {
   table: { name: string; public_id: string }
@@ -22,17 +31,17 @@ export type Order = {
   number: string
   status: string
   total_minor: number
-  items: { id: number; name_snapshot: string; qty: number; status: string }[]
+  items: { id: number; name_snapshot: string; qty: number; status: string; station_id?: number | null; modifiers?: { id: number; name_snapshot: string }[] }[]
 }
 
-export type OrderLine = {
+export type OrderLine = ItemChoice & {
   product_id: number
   qty: number
   note?: string
   expected_unit_price_minor: number
 }
 
-export type Draft = Record<number, { qty: number; note?: string }>
+export type Draft = Record<number, ItemChoice & { qty: number; note?: string }>
 
 export type PendingOrder = {
   idempotencyKey: string

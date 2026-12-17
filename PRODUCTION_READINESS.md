@@ -34,3 +34,9 @@ Provider verification is a manual reference check against an external payment re
 - Conduct a full security review and verify statutory tax and fiscal requirements in the intended deployment. Select the software's distribution license before commercial release.
 
 See the [0.9.4-dev validation record](docs/validation/edge-094.md) for environment details. Earlier 0.9.3-dev logs in `docs/validation/` are historical. The development release continues the supplied repository and preserves those records for comparison.
+
+## Continuation from aecfaf3
+
+The extended Chromium scenario also covered branch pricing and translations, chosen variations and add-ons through offline checkout, station routing, receipt queue deduplication, reservations, staff access, purchase receiving, loyalty and consent, expense approval, and counter coupons. Multi-worker MariaDB checks raced order, split and payment submissions and confirmed that an injected ledger write failure left payment and drawer state unchanged. Receiver tests covered archive replays, conflicts and retry after a missing acknowledgement. The archive currently contains order summaries only.
+
+The printer worker is opt-in. The browser suite exercised job creation and reuse. Physical printing and drawer control, independent WAN tests, fiscal workflows, and full operational and security review remain outstanding.
