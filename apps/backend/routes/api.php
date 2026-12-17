@@ -38,6 +38,7 @@ use App\Services\OrderService;
 use App\Services\PricingService;
 use App\Services\PurchasingService;
 use App\Services\ReceiptSpooler;
+use App\Services\RestaurantExport;
 use App\Services\SequenceService;
 use App\Services\TableSessionService;
 use App\Support\Money;
@@ -654,6 +655,13 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return $salesFigures($user, $data['date'] ?? null) + ['online_advisor' => $advisor->enabled('business') && $user->hasPermission('insights.view')];
     });
+    Route::get('/staff/reports/restaurant-export', function (Request $request, RestaurantExport $export, AuditLogger $audit) use ($staff) {
+        $user = $staff($request, 'backups.manage');
+        $restaurant = Restaurant::query()->findOrFail($user->restaurant_id);
+        $audit->log((int) $restaurant->id, $user->id, 'restaurant.export_requested', 'restaurant', (int) $restaurant->id);
+
+        return $export->download($restaurant);
+    })->middleware('throttle:3,1,restaurant-export:');
     Route::get('/staff/reports/ledger.csv', function (Request $request) use ($staff, $scope, $businessDay) {
         $user = $staff($request, 'reports.view');
         $data = $request->validate(['date' => 'required|date_format:Y-m-d']);

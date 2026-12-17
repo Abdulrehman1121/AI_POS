@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Models\Branch;
 use App\Models\DiningTable;
 use App\Models\Ingredient;
 use App\Models\InventoryLocation;
@@ -449,6 +450,36 @@ class CommercialWorkflowTest extends TestCase
         $this->assertDatabaseHas('loyalty_accounts', ['customer_id' => $customerId, 'points_balance' => -2]);
         $this->postJson($adjust, ['points' => 1, 'reason' => 'Manual credit', 'idempotency_key' => (string) Str::uuid()])
             ->assertOk()->assertJsonPath('points', -1);
+    }
+
+    public function test_restaurant_export_spans_its_branches_without_including_other_tenants_or_secrets(): void
+    {
+        $this->loginOwner();
+        $owner = User::query()->where('email', 'owner1@demo.test')->firstOrFail();
+        $branch = Branch::query()->create([
+            'restaurant_id' => $owner->restaurant_id, 'name' => 'Second export branch', 'code' => 'EXPORT',
+            'public_id' => (string) Str::uuid(),
+        ]);
+        app(SettingStore::class)->put('export_fixture_secret', 'do-not-export-this-value', $owner->restaurant_id, null, true);
+        $uri = '/api/staff/reports/restaurant-export';
+        $response = $this->getJson($uri)->assertOk()->assertDownload('restaurant-data.json');
+        $serialized = $response->streamedContent();
+        $data = json_decode($serialized, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertContains($branch->id, array_column($data['records']['branches'], 'id'));
+        $this->assertCount(2, $data['records']['branches']);
+        $this->assertNotEmpty($data['records']['products']);
+        $this->assertNotEmpty($data['records']['product_variations']);
+        $this->assertArrayHasKey('ledger_entries', $data['records']);
+        $this->assertArrayNotHasKey('users', $data['records']);
+        $this->assertStringNotContainsString('export_fixture_secret', $serialized);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'restaurant.export_requested', 'subject_id' => $owner->restaurant_id]);
+
+        $this->postJson('/api/staff/team', [
+            'name' => 'Report cashier', 'email' => 'export-cashier@example.test',
+            'password' => 'long-report-password', 'role' => 'cashier',
+        ])->assertSuccessful();
+        $cashier = $this->loginFor('export-cashier@example.test', 'long-report-password');
+        $this->withToken($cashier)->getJson($uri)->assertForbidden();
     }
 
     private function loginFor(string $email, string $password): string

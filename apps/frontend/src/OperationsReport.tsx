@@ -17,7 +17,7 @@ type SalesReport = {
   online_advisor?: boolean
 }
 
-export default function OperationsReport({ page, token, currency }: { page: 'Sales' | 'Stock'; token: string; currency: string }) {
+export default function OperationsReport({ page, token, currency, canExportRestaurant }: { page: 'Sales' | 'Stock'; token: string; currency: string; canExportRestaurant: boolean }) {
   const [date, setDate] = useState('')
   const [sales, setSales] = useState<SalesReport>()
   const [balances, setBalances] = useState<StockBalance[]>()
@@ -26,6 +26,7 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
   const [revision, refresh] = useState(0)
   const [advice, setAdvice] = useState<{ source: 'local' | 'groq'; summary: string }>()
   const [asking, setAsking] = useState(false)
+  const [exportingRestaurant, setExportingRestaurant] = useState(false)
   const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
@@ -104,6 +105,12 @@ export default function OperationsReport({ page, token, currency }: { page: 'Sal
       <p>Recorded recipe stock cost {money(sales.recorded_recipe_cost_minor ?? 0, currency)} · {sales.movements_without_cost ?? 0} stock movements without historical cost</p>
       <div className="staff-actions">
         <button disabled={exporting} onClick={() => exportLedger(sales.date)}>{exporting ? 'Preparing CSV…' : 'Download ledger CSV'}</button>
+        {canExportRestaurant && <button disabled={exportingRestaurant} onClick={() => {
+          setExportingRestaurant(true)
+          setError('')
+          void downloadFile('/staff/reports/restaurant-export', token, 'restaurant-data.json', AbortSignal.timeout(60000))
+            .catch((problem: unknown) => setError(errorMessage(problem))).finally(() => setExportingRestaurant(false))
+        }}>{exportingRestaurant ? 'Preparing restaurant export…' : 'Download restaurant data'}</button>}
         <button disabled={asking} onClick={() => ask(false)}>Summarize business day</button>
         {sales.online_advisor && <button disabled={asking} onClick={() => ask(true)}>Ask online business advisor</button>}
       </div>

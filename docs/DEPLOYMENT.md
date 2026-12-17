@@ -107,3 +107,5 @@ Customers provides a JSON download to staff with both customer-management and ba
 The same scheduler checks open or accepted guest service requests every minute. Requests that remain overdue after five minutes raise one critical alert for branch managers. Staff can mute optional topics from their own notification panel.
 
 New counter orders linked to a customer snapshot the branch loyalty rate. Verified sales earn points from posted revenue, excluding taxes, service and delivery charges. Refunds recalculate the award and may leave a negative balance if the points were already redeemed.
+
+Sales offers a restaurant-wide JSON download to staff with backup permission. The export includes operational records across the restaurant’s branches, such as catalog, stock, purchasing, customer and financial data. It omits credentials, access tokens and payment references. Keep the export under the restaurant’s normal data-access controls.

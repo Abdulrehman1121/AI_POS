@@ -554,7 +554,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
       {page === 'Attendance' && <AttendancePanel token={token} canManage={can('staff.manage')} />}
       {page === 'Purchases' && <PurchasingPanel token={token} currency={currency} canPurchase={can('purchases.manage')} canPay={can('expenses.approve')} />}
       {page === 'Edit menu' && <MenuEditor token={token} currency={currency} onSaved={refresh} />}
-      {(page === 'Sales' || page === 'Stock') && <OperationsReport key={page} page={page} token={token} currency={currency} />}
+      {(page === 'Sales' || page === 'Stock') && <OperationsReport key={page} page={page} token={token} currency={currency} canExportRestaurant={can('backups.manage')} />}
       {page === 'Registers' && <RegistersPanel data={data.registers} canRecord={can('payments.record')} token={token} currency={currency} disabled={busy || stale} run={run} />}
     </main>
     {invoiceId !== undefined && <InvoicePanel id={invoiceId} token={token} currency={currency} canVerify={can('payments.verify')} canRefund={can('payments.refund')} canPrint={can('printers.manage')}
