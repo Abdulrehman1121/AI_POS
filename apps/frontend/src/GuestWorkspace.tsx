@@ -82,7 +82,7 @@ export default function GuestWorkspace({ qr }: { qr: string }) {
         )}
         <div className="guest-intro">
           <div>
-            {menu && <span className="table-label">{menu.table.name}</span>}
+            {menu && <span className="table-label">{workspace.assignedTable?.name ?? menu.table.name}</span>}
             <h1>Explore the menu</h1>
           </div>
           {device && <button disabled={busy || !!pending} onClick={() => void workspace.leave()}>Leave table</button>}

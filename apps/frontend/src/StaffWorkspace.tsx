@@ -27,7 +27,7 @@ type StaffOrder = Order & {
   table: { name: string } | null
   invoices: Invoice[]
 }
-type Table = { id: number; name: string; public_id: string; occupancy: string; order_state: string; payment_state: string; capacity: number; qr_revoked: boolean }
+type Table = { id: number; name: string; public_id: string; occupancy: string; order_state: string; payment_state: string; capacity: number; qr_revoked: boolean; active_session_id: number | null }
 type ServiceCall = { id: number; type: string; dining_table_id: number }
 type Code = { image: string; url: string }
 type Dialog = { title: string; code: Code } | null
@@ -136,6 +136,7 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
     return () => request.abort()
   }, [page, token])
 
+  const tableTransfer = useRef<{ source: number; destination: number; session: number; request: string } | undefined>(undefined)
   const refreshNumber = useRef(0)
   const refresh = useCallback(async () => {
     const version = ++refreshNumber.current
@@ -403,6 +404,35 @@ function Workspace({ auth, onLogout }: { auth: Auth; onLogout: () => void }) {
         }}>
           <input aria-label={`Guests for ${table.name}`} name="guests" type="number" min="1" max="100" required defaultValue="4" />
           <button disabled={busy || stale}>Open table</button>
+        </form>}
+        {table.occupancy === 'occupied' && table.active_session_id !== null && <form className="split-form" onSubmit={(event) => {
+          event.preventDefault()
+          const destination = Number(new FormData(event.currentTarget).get('destination'))
+          const session = table.active_session_id
+          if (!session) return
+          const previous = tableTransfer.current
+          const request = previous?.source === table.id && previous.destination === destination && previous.session === session
+            ? previous.request : crypto.randomUUID()
+          tableTransfer.current = { source: table.id, destination, session, request }
+          void run(async () => {
+            await api(`/staff/tables/${table.id}/transfer`, token, {
+              destination_id: destination, session_id: session, idempotency_key: request,
+            }, AbortSignal.timeout(8000))
+            tableTransfer.current = undefined
+            setTablePins((current) => {
+              if (!current[table.id]) return current
+              const next = { ...current, [destination]: current[table.id] }
+              delete next[table.id]
+              return next
+            })
+          }, 'Party transferred.')
+        }}>
+          <select aria-label={`Transfer destination for ${table.name}`} name="destination" required defaultValue="">
+            <option value="">Select a destination table</option>
+            {data.tables.filter((entry) => entry.occupancy === 'available' && !entry.qr_revoked).map((entry) =>
+              <option key={entry.id} value={entry.id}>{entry.name} · {entry.capacity} seats</option>)}
+          </select>
+          <button disabled={busy || stale}>Transfer party</button>
         </form>}
         {table.occupancy === 'occupied' && <button disabled={busy || stale} onClick={() => void run(async () => {
           await api(`/staff/tables/${table.id}/close`, token, {})

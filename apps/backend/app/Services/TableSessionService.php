@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\AuditLog;
 use App\Models\Branch;
 use App\Models\DiningTable;
 use App\Models\Invoice;
@@ -11,6 +12,7 @@ use App\Models\JoinRequest;
 use App\Models\Order;
 use App\Models\Reservation;
 use App\Models\Restaurant;
+use App\Models\ServiceRequest;
 use App\Models\SessionDevice;
 use App\Models\TableSession;
 use App\Support\DomainException;
@@ -214,12 +216,61 @@ final class TableSessionService
             && Restaurant::query()->whereKey($table->restaurant_id)->where('status', 'active')->exists();
     }
 
-    public function close(TableSession $session, ?int $userId, bool $force = false): void
+    public function transfer(TableSession $session, DiningTable $source, DiningTable $destination, int $userId, string $requestId): void
     {
-        DB::transaction(function () use ($session, $userId, $force) {
+        DB::transaction(function () use ($session, $source, $destination, $userId, $requestId) {
+            $locked = TableSession::query()->whereKey($session->id)->lockForUpdate()->firstOrFail();
+            $prior = AuditLog::query()->where('restaurant_id', $locked->restaurant_id)
+                ->where('subject_type', 'table_session')->where('subject_id', $locked->id)
+                ->where('action', 'table.session.transferred')->where('context->request_id', $requestId)->first();
+            if ($prior) {
+                if ((int) $prior->context['from_table_id'] !== $source->id || (int) $prior->context['to_table_id'] !== $destination->id) {
+                    throw new DomainException('This transfer was already submitted with different tables.', 409);
+                }
+
+                return;
+            }
+            if ($locked->status !== 'open' || $locked->expires_at?->isPast()) {
+                throw new DomainException('Only a current table session can be moved.', 409);
+            }
+            if ((int) $locked->dining_table_id !== $source->id) {
+                throw new DomainException('This party has already moved. Refresh the tables.', 409);
+            }
+            $orders = Order::query()->where('table_session_id', $locked->id)->orderBy('id')->lockForUpdate()->pluck('id');
+            $tables = DiningTable::query()->whereIn('id', [$source->id, $destination->id])->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $from = $tables->get($source->id);
+            $to = $tables->get($destination->id);
+            if (! $from || ! $to || (int) $to->branch_id !== (int) $locked->branch_id
+                || (int) $from->branch_id !== (int) $locked->branch_id) {
+                throw new DomainException('Choose a table in this branch.', 404);
+            }
+            $seatHeld = Reservation::query()->where('dining_table_id', $to->id)->where('status', 'booked')
+                ->where('starts_at', '<=', now()->addMinutes(15))->where('ends_at', '>', now())->exists();
+            $occupied = TableSession::query()->where('dining_table_id', $to->id)->where('status', 'open')->exists();
+            if ($to->occupancy !== 'available' || $to->qr_revoked || $occupied || $seatHeld || $to->capacity < $locked->guest_count) {
+                throw new DomainException('Choose an available table with an active QR and enough seats.');
+            }
+
+            $locked->update(['dining_table_id' => $to->id]);
+            Order::query()->whereIn('id', $orders)->update(['dining_table_id' => $to->id]);
+            ServiceRequest::query()->where('table_session_id', $locked->id)
+                ->whereIn('status', ['open', 'accepted'])->update(['dining_table_id' => $to->id]);
+            $from->update(['occupancy' => 'cleaning', 'order_state' => 'none', 'payment_state' => 'none']);
+            $this->tables->sync((int) $to->id);
+            $this->audit->log((int) $locked->restaurant_id, $userId, 'table.session.transferred', 'table_session', (int) $locked->id,
+                ['from_table_id' => $from->id, 'to_table_id' => $to->id, 'request_id' => $requestId]);
+        }, 3);
+    }
+
+    public function close(TableSession $session, ?int $userId, bool $force = false, ?int $expectedTable = null): void
+    {
+        DB::transaction(function () use ($session, $userId, $force, $expectedTable) {
             $locked = TableSession::withoutGlobalScopes()->whereKey($session->id)->lockForUpdate()->firstOrFail();
             if ($locked->status !== 'open') {
                 throw new DomainException('Session is already closed.');
+            }
+            if ($expectedTable !== null && (int) $locked->dining_table_id !== $expectedTable) {
+                throw new DomainException('This party has already moved. Refresh the tables.', 409);
             }
             $orderIds = Order::withoutGlobalScopes()->where('table_session_id', $locked->id)->pluck('id');
             $due = Invoice::withoutGlobalScopes()

@@ -102,9 +102,12 @@ Route::post('/guest/orders', function (Request $r) use ($guest, $lines) {
     return app(OrderService::class)->place($v + ['restaurant_id' => $s->restaurant_id, 'branch_id' => $s->branch_id, 'channel' => 'qr'], null, $s, $g['device']->id);
 })->middleware('throttle:120,1,guest-order-write:');
 Route::get('/guest/orders', function (Request $r) use ($guest) {
-    $s = $guest($r)['session'];
+    $context = $guest($r);
+    $orders = Order::query()->where('table_session_id', $context['session']->id)->with('items.modifiers')->get();
 
-    return Order::where('table_session_id', $s->id)->with('items.modifiers')->get();
+    return $r->query('include') === 'table' ? [
+        'orders' => $orders, 'table' => $context['table']->only(['name', 'public_id']),
+    ] : $orders;
 })->middleware('throttle:300,1,guest-order-read:');
 Route::post('/guest/service', function (Request $request, NotificationService $notifications) use ($guest) {
     $session = $guest($request)['session'];
@@ -295,7 +298,10 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
         return response()->noContent();
     });
     Route::get('/staff/tables', function (Request $r) use ($staff, $scope) {
-        return $scope(DiningTable::class, $staff($r, 'tables.session'))->get();
+        return $scope(DiningTable::class, $staff($r, 'tables.session'))->addSelect([
+            'active_session_id' => TableSession::query()->select('id')->whereColumn('dining_table_id', 'dining_tables.id')
+                ->where('status', 'open')->latest('id')->limit(1),
+        ])->get();
     });
     Route::post('/staff/tables/{id}/open', function (Request $r, $id) use ($staff, $scope) {
         $u = $staff($r, 'tables.session');
@@ -304,11 +310,25 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
 
         return ['session_id' => $j['session']->id, 'pin' => $j['pin']];
     });
+    Route::post('/staff/tables/{id}/transfer', function (Request $request, int $id, TableSessionService $sessions) use ($staff, $scope) {
+        $user = $staff($request, 'tables.session');
+        $data = $request->validate([
+            'destination_id' => 'required|integer|min:1', 'session_id' => 'required|integer|min:1',
+            'idempotency_key' => 'required|uuid',
+        ]);
+        abort_if((int) $data['destination_id'] === $id, 422, 'Choose a different table.');
+        $source = $scope(DiningTable::class, $user)->findOrFail($id);
+        $destination = $scope(DiningTable::class, $user)->findOrFail($data['destination_id']);
+        $session = $scope(TableSession::class, $user)->findOrFail($data['session_id']);
+        $sessions->transfer($session, $source, $destination, (int) $user->id, strtolower($data['idempotency_key']));
+
+        return response()->noContent();
+    });
     Route::post('/staff/tables/{id}/close', function (Request $request, int $id, TableSessionService $sessions) use ($staff, $scope) {
         $user = $staff($request, 'tables.session');
         $table = $scope(DiningTable::class, $user)->findOrFail($id);
         $session = $table->sessions()->where('status', 'open')->firstOrFail();
-        $sessions->close($session, $user->id);
+        $sessions->close($session, $user->id, expectedTable: $id);
 
         return response()->noContent();
     });

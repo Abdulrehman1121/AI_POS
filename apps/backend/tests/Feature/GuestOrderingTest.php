@@ -252,6 +252,44 @@ class GuestOrderingTest extends TestCase
         $this->assertDatabaseCount('idempotency_records', 0);
     }
 
+    public function test_table_transfer_moves_orders_and_open_service_without_replacing_guest_credentials(): void
+    {
+        $opened = $this->openTable();
+        $guest = $this->postJson('/api/menu/'.$this->table->public_id.'/join', ['pin' => $opened['pin']])->assertOk()->json('token');
+        $order = [
+            'idempotency_key' => (string) Str::uuid(), 'lines' => [['product_id' => $this->product->id, 'qty' => 1]],
+        ];
+        $orderId = $this->withToken($guest)->postJson('/api/guest/orders', $order)->assertOk()->json('order.id');
+        $requestId = $this->postJson('/api/guest/service', ['type' => 'water'])->assertCreated()->json('id');
+        $staff = $this->postJson('/api/login', ['email' => 'owner1@demo.test', 'password' => 'local-validation-only'])->assertOk()->json('token');
+        $this->app['auth']->forgetGuards();
+        $target = DiningTable::query()->where('branch_id', $this->table->branch_id)->whereKeyNot($this->table->id)->firstOrFail();
+        $otherTenant = DiningTable::query()->where('restaurant_id', '!=', $this->table->restaurant_id)->firstOrFail();
+        $route = '/api/staff/tables/'.$this->table->id.'/transfer';
+        $transfer = ['destination_id' => $target->id, 'session_id' => $opened['session_id'], 'idempotency_key' => (string) Str::uuid()];
+
+        $this->withToken($staff)->postJson($route, array_replace($transfer, ['destination_id' => $otherTenant->id]))->assertNotFound();
+        $this->postJson($route, $transfer)->assertNoContent();
+        $this->postJson($route, $transfer)->assertNoContent();
+        $this->assertDatabaseHas('orders', ['id' => $orderId, 'dining_table_id' => $target->id]);
+        $this->assertDatabaseHas('service_requests', ['id' => $requestId, 'dining_table_id' => $target->id]);
+        $this->assertDatabaseHas('dining_tables', ['id' => $this->table->id, 'occupancy' => 'cleaning']);
+        $this->assertDatabaseHas('dining_tables', ['id' => $target->id, 'occupancy' => 'occupied', 'order_state' => 'pending']);
+        $this->withToken($guest)->getJson('/api/guest/orders?include=table')->assertOk()
+            ->assertJsonPath('table.name', $target->name)
+            ->assertJsonPath('orders.0.id', $orderId);
+        $this->postJson('/api/guest/orders', $order)->assertOk()->assertJsonPath('order.id', $orderId);
+        $this->assertDatabaseCount('orders', 1);
+
+        $this->app['auth']->forgetGuards();
+        $this->withToken($staff)->postJson('/api/staff/tables/'.$this->table->id.'/available')->assertNoContent();
+        $this->postJson('/api/staff/tables/'.$target->id.'/transfer', array_replace($transfer, [
+            'destination_id' => $this->table->id, 'idempotency_key' => (string) Str::uuid(),
+        ]))->assertNoContent();
+        $this->postJson($route, $transfer)->assertNoContent();
+        $this->assertDatabaseHas('table_sessions', ['id' => $opened['session_id'], 'dining_table_id' => $this->table->id]);
+    }
+
     public function test_pin_attempts_persist_across_requests_and_lock_the_session(): void
     {
         $opened = $this->openTable();

@@ -13,6 +13,7 @@ export function useGuestWorkspace(qr: string) {
   const [record, setRecord] = useState<GuestRecord>()
   const [liveMenu, setLiveMenu] = useState<Menu>()
   const [device, setDevice] = useState(() => readDevice(qr))
+  const [sessionTable, setSessionTable] = useState<{ token: string; table: Menu['table'] }>()
   const [orders, setOrders] = useState<Order[]>([])
   const [message, setMessage] = useState('')
   const [reachable, setReachable] = useState<boolean | null>(null)
@@ -25,16 +26,20 @@ export function useGuestWorkspace(qr: string) {
   const pending = record?.pending
   const draft = record?.draft ?? {}
   const token = device?.token
+  const assignedTable = token && sessionTable?.token === token ? sessionTable.table : undefined
+  const menuQr = assignedTable?.public_id ?? qr
 
   const refreshMenu = useCallback(async () => {
     if (checkingMenu.current) return
     checkingMenu.current = true
     try {
-      const value = await api<Menu>(`/menu/${encodeURIComponent(qr)}`, '', undefined, timeout())
+      const value = await api<Menu>(`/menu/${encodeURIComponent(menuQr)}`, '', undefined, timeout())
       setReachable(true)
       setMenuRevoked(false)
       setLiveMenu(value)
-      await updateGuest(qr, (state) => ({ ...state, menu: value }))
+      await updateGuest(qr, (state) => ({
+        ...state, menu: menuQr !== qr && state.menu ? { ...value, table: state.menu.table } : value,
+      }))
     } catch (error) {
       if (error instanceof ApiError) {
         setReachable(error.status < 500)
@@ -49,13 +54,14 @@ export function useGuestWorkspace(qr: string) {
     } finally {
       checkingMenu.current = false
     }
-  }, [qr])
+  }, [menuQr, qr])
 
   const refreshOrders = useCallback(async () => {
     if (!token) return
     try {
-      const current = await api<Order[]>('/guest/orders', token, undefined, timeout())
-      setOrders(current)
+      const current = await api<{ orders: Order[]; table: Menu['table'] }>('/guest/orders?include=table', token, undefined, timeout())
+      setOrders(current.orders)
+      setSessionTable({ token, table: current.table })
       setReachable(true)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -247,7 +253,7 @@ export function useGuestWorkspace(qr: string) {
   })
 
   return {
-    menu, draft, pending, device, busy, orders, message, reachable, menuRevoked,
+    menu, assignedTable, draft, pending, device, busy, orders, message, reachable, menuRevoked,
     join, leave, changeDraft, order, release, request, feedback, onlineMeal,
     reconnect: () => { void refreshMenu(); void refreshOrders(); void retry(true) },
   }

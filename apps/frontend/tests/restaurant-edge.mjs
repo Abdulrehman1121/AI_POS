@@ -43,8 +43,22 @@ try {
   assert.equal(login.status(), 200, await login.text())
   const headers = { Authorization: `Bearer ${(await login.json()).token}` }
   const response = await staff.request.get(base + '/api/staff/tables', { headers })
-  const table = (await response.json()).find((entry) => entry.occupancy === 'available')
-  assert.ok(table, 'A demo table must be available')
+  const availableTables = (await response.json()).filter((entry) => entry.occupancy === 'available' && entry.capacity >= 4 && !entry.qr_revoked)
+  if (availableTables.length < 2) {
+    const plan = await staff.request.get(base + '/api/staff/floor-plan', { headers })
+    const floor = (await plan.json()).floors[0]
+    while (availableTables.length < 2) {
+      const label = Date.now().toString(36) + '-' + availableTables.length
+      const result = await staff.request.post(base + '/api/staff/floor-plan/tables', { headers, data: {
+        floor_id: floor.id, name: 'Acceptance ' + label, number: label, capacity: 4,
+        shape: 'rect', pos_x: 40 + availableTables.length * 130, pos_y: 420,
+      } })
+      assert.equal(result.ok(), true, await result.text())
+      availableTables.push(await result.json())
+    }
+  }
+  const [table, spareTable] = availableTables
+  assert.ok(table && spareTable, 'Two demo tables must be available')
 
   const terminal = await staff.newPage()
   await terminal.goto(base)
@@ -150,7 +164,7 @@ try {
   await tableCard.getByRole('button', { name: 'Show QR' }).click()
   await terminal.getByRole('link', { name: 'Download QR code' }).waitFor()
   await terminal.getByRole('button', { name: 'Close', exact: true }).click()
-  await tableCard.getByLabel(`Guests for ${table.name}`).fill('5')
+  await tableCard.getByLabel(`Guests for ${table.name}`).fill('4')
   await tableCard.getByRole('button', { name: 'Open table' }).click()
   const pinLabel = tableCard.locator('.table-pin strong')
   await pinLabel.waitFor()
@@ -204,18 +218,34 @@ try {
   assert.equal((await before.json()).filter((order) => order.dining_table_id === table.id && order.status === 'confirmed').length, 0)
   console.log('PASS offline shell, menu, cart and pending order survive reloads with no confirmed order')
 
+  await tableCard.getByLabel(`Transfer destination for ${table.name}`).selectOption(String(spareTable.id))
+  await tableCard.getByRole('button', { name: 'Transfer party', exact: true }).click()
+  await terminal.getByText('Party transferred.', { exact: true }).waitFor()
+  await tableCard.getByText('cleaning', { exact: true }).waitFor()
+
   edgeAvailable = true
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.getByText(spareTable.name, { exact: true }).waitFor()
   await page.getByRole('heading', { name: 'Order tracking' }).waitFor()
   const orderNumber = await page.locator('.guest-orders article small').first().innerText()
   const after = await staff.request.get(base + '/api/staff/orders', { headers })
-  const orders = (await after.json()).filter((order) => order.dining_table_id === table.id && order.status === 'confirmed')
+  const orders = (await after.json()).filter((order) => order.dining_table_id === spareTable.id && order.status === 'confirmed')
   assert.equal(orders.length, 1)
   assert.equal(orders[0].number, orderNumber)
   assert.ok(orders[0].items.some((item) => item.note === 'Serve separately'))
   const customized = orders[0].items.find((item) => item.name_snapshot === 'Chicken Karahi · Large')
   assert.ok(customized?.modifiers.some((modifier) => modifier.name_snapshot === 'Extra naan'))
-  console.log('PASS reconnect acknowledged exactly one order with the queued kitchen note')
+  console.log('PASS reconnect acknowledged exactly one queued order at the transferred table')
+  await tableCard.getByRole('button', { name: 'Finish cleaning' }).click()
+  await tableCard.getByText('available', { exact: true }).waitFor()
+  const spareCard = terminal.locator('article').filter({ has: terminal.getByRole('heading', { name: spareTable.name, exact: true }) })
+  await spareCard.getByLabel(`Transfer destination for ${spareTable.name}`).selectOption(String(table.id))
+  await spareCard.getByRole('button', { name: 'Transfer party', exact: true }).click()
+  await tableCard.getByText('occupied', { exact: true }).waitFor()
+  await spareCard.getByRole('button', { name: 'Finish cleaning' }).click()
+  await page.getByRole('button', { name: 'Reconnect to restaurant' }).click()
+  await page.getByText(table.name, { exact: true }).waitFor()
+
 
   await terminal.getByRole('button', { name: 'Kitchen', exact: true }).click()
   await terminal.getByLabel('Kitchen station').selectOption({ label: 'Grill line' })
