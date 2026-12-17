@@ -8,7 +8,7 @@
 - Using real MariaDB records, staff start preparation, mark food ready and served, complete a bill request, split an invoice, take cash, verify a Raast reference, and reach the paid receipt screen. Staff can reconcile the cash shift with zero variance.
 - A guest submits anonymous feedback. Staff read it, close and clean the table, and seat a party from the waiting list. Branch sales totals and a stock balance display correctly during the browser flow.
 - PHP feature tests cover stale prices, guest token expiry, PIN attempts, cross-restaurant access, order idempotency, preparation stock movements, payment replay, split payment, and branch sales totals.
-- The pristine SQLite demo snapshot passes `PRAGMA quick_check`. It includes three restaurants, eighteen tables, twelve dishes and three registers. A MariaDB dump from the continued schema was restored into an isolated container and checked with `mariadb-check`.
+- The pristine SQLite demo snapshot passes `PRAGMA quick_check`. It includes three restaurants, eighteen tables, twelve dishes and three registers. A MariaDB dump from the packaged Compose acceptance run was restored into an isolated container and checked with `mariadb-check`.
 
 ## Automated checks
 
@@ -21,7 +21,7 @@
 | Frontend lint and recommendation tests | Passed, 2 unit tests |
 | Chromium edge scenario | Passed against MariaDB |
 | Composer and npm dependency audits | Baseline audit passed after updating six Symfony packages |
-| Docker build and local service validation | Baseline container images, Compose browser and TLS smoke checks passed. Continuation code ran against MariaDB with the current schema. |
+| Docker build and local service validation | Both 0.9.5-dev images built. A fresh Compose install migrated, seeded and passed the full Chromium acceptance scenario against MariaDB. TLS smoke checks passed on the baseline release. |
 | Live LAN outage, hardware and statutory checks | Outstanding |
 
 Provider verification is a manual reference check against an external payment record. The edge app does not transmit electronic payments. The printed receipt is an application document. Fiscal integration and statutory approval remain outstanding. No throughput, latency, peak-load, or cross-device performance claims have been validated.
