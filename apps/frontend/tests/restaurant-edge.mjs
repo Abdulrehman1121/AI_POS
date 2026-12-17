@@ -469,6 +469,21 @@ try {
   const member = terminal.locator('article').filter({ hasText: staffName })
   await member.getByText(staffEmail).waitFor()
 
+  await terminal.getByRole('button', { name: 'Attendance', exact: true }).click()
+  const schedule = terminal.getByRole('region', { name: 'Work schedule' })
+  const shiftTime = (offset) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(Date.now() + offset * 3_600_000)).map(({ type, value }) => [type, value]))
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
+  }
+  await schedule.getByLabel('Employee for shift', { exact: true }).selectOption({ label: staffName })
+  await schedule.getByLabel('Shift start', { exact: true }).fill(shiftTime(4))
+  await schedule.getByLabel('Shift end', { exact: true }).fill(shiftTime(8))
+  await schedule.getByRole('button', { name: 'Schedule shift', exact: true }).click()
+  await schedule.getByText('Shift scheduled.', { exact: true }).waitFor()
+
   const cashierContext = await browser.newContext()
   const cashier = await cashierContext.newPage()
   await cashier.goto(base)
@@ -476,6 +491,8 @@ try {
   await cashier.getByLabel('Password', { exact: true }).fill('browser-test-password-2026')
   await cashier.getByRole('button', { name: 'Continue', exact: true }).click()
   await cashier.getByRole('button', { name: 'Attendance', exact: true }).click()
+  const mySchedule = cashier.getByRole('region', { name: 'Work schedule' })
+  await mySchedule.getByRole('listitem').waitFor()
   const myAttendance = cashier.getByRole('region', { name: 'My attendance' })
   await myAttendance.getByRole('button', { name: 'Clock in', exact: true }).click()
   await cashier.getByText('Shift started.', { exact: true }).waitFor()
@@ -485,6 +502,15 @@ try {
   await myAttendance.getByRole('button', { name: 'Clock out', exact: true }).click()
   await cashier.getByText('Shift ended.', { exact: true }).waitFor()
   console.log('PASS staff clock in and out, with branch attendance visible to the manager')
+  const scheduledShift = schedule.locator('article').filter({ hasText: staffName })
+  await scheduledShift.getByRole('button', { name: 'Edit shift', exact: true }).click()
+  await schedule.getByLabel('Shift end', { exact: true }).fill(shiftTime(9))
+  await schedule.getByRole('button', { name: 'Save shift changes', exact: true }).click()
+  await schedule.getByText('Shift updated.', { exact: true }).waitFor()
+  terminal.once('dialog', (dialog) => dialog.accept())
+  await scheduledShift.getByRole('button', { name: 'Cancel shift', exact: true }).click()
+  await schedule.getByText('Shift cancelled.', { exact: true }).waitFor()
+  console.log('PASS manager schedules, edits and cancels a shift, and the employee sees their assignment')
   await cashier.getByRole('button', { name: 'Registers', exact: true }).click()
   await cashier.getByLabel(/Opening float/).fill('100')
   await cashier.getByRole('button', { name: 'Open register' }).click()

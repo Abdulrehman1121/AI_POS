@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, errorMessage } from './api'
+import ShiftSchedule from './ShiftSchedule'
 
 type Shift = { id: number; started_at: string; ended_at: string | null; employee?: { id: number; name: string } }
 type Attendance = { timezone: string; open: Shift | null; history: Shift[]; branch: Shift[] }
@@ -9,16 +10,24 @@ export default function AttendancePanel({ token, canManage }: { token: string; c
   const [working, setWorking] = useState(false)
   const [result, setResult] = useState('')
   const key = useRef<string | null>(null)
+  const latestRead = useRef(0)
   const refresh = useCallback(async (signal: AbortSignal = AbortSignal.timeout(8000)) => {
-    setData(await api<Attendance>('/staff/attendance', token, undefined, signal))
+    const read = ++latestRead.current
+    const response = await api<Attendance>('/staff/attendance', token, undefined, signal)
+    if (read === latestRead.current) setData(response)
   }, [token])
 
   useEffect(() => {
     const controller = new AbortController()
-    void refresh(controller.signal).catch((error: unknown) => {
+    const load = () => void refresh(AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])).catch((error: unknown) => {
       if (!controller.signal.aborted) setResult(errorMessage(error))
     })
-    return () => controller.abort()
+    load()
+    const timer = window.setInterval(load, 10000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
   }, [refresh])
 
   async function submit(path: string, fields: Record<string, unknown>, message: string) {
@@ -74,5 +83,6 @@ export default function AttendancePanel({ token, canManage }: { token: string; c
         </article>)}</div>
       </section>}
     </>}
+    <ShiftSchedule token={token} canManage={canManage} />
   </section>
 }

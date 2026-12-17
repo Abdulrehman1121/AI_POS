@@ -976,6 +976,7 @@ Route::middleware(['auth:sanctum', 'throttle:staff-workspace'])->group(function 
     require __DIR__.'/staff-commercial.php';
     require __DIR__.'/staff-dispatch.php';
     require __DIR__.'/staff-attendance.php';
+    require __DIR__.'/staff-shifts.php';
 
     Route::get('/staff/notifications', fn (Request $request) => $branchAlerts($request)->latest('id')->limit(50)
         ->get(['id', 'title', 'body', 'severity', 'created_at', 'acknowledged_at']));

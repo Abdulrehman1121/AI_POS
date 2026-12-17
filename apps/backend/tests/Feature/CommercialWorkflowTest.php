@@ -10,6 +10,7 @@ use App\Models\InventoryLocation;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
+use App\Models\WorkShift;
 use App\Services\InventoryService;
 use Database\Seeders\RestaurantDemoSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -309,6 +310,47 @@ class CommercialWorkflowTest extends TestCase
         $this->assertDatabaseHas('activity_notifications', [
             'dedupe_key' => 'stock.expired:'.$lot->id, 'branch_id' => $location->branch_id,
         ]);
+    }
+
+    public function test_shift_schedule_is_branch_scoped_retry_safe_and_rejects_overlaps(): void
+    {
+        $this->loginOwner();
+        $owner = $this->loginFor('owner1@demo.test', 'local-validation-only');
+        $person = $this->withToken($owner)->postJson('/api/staff/team', [
+            'name' => 'Schedule cashier', 'email' => 'schedule@test.example',
+            'password' => 'long-schedule-password', 'role' => 'cashier',
+        ])->assertSuccessful()->json('id');
+        $start = now('Asia/Karachi')->addHours(3)->startOfMinute();
+        $end = $start->copy()->addHours(4);
+        $format = 'Y-m-d\TH:i';
+        $route = '/api/staff/shifts';
+        $data = [
+            'staff_id' => $person, 'idempotency_key' => (string) Str::uuid(),
+            'starts_at' => $start->format($format), 'ends_at' => $end->format($format),
+        ];
+        $id = $this->postJson($route, $data)->assertCreated()->json('id');
+        $this->postJson($route, $data)->assertOk()->assertJsonPath('id', $id);
+        $this->postJson($route, array_replace($data, ['idempotency_key' => (string) Str::uuid()]))->assertUnprocessable();
+        $this->postJson($route, array_replace($data, ['ends_at' => $end->copy()->addHour()->format($format)]))->assertConflict();
+        $shift = WorkShift::query()->findOrFail($id);
+        $revision = [
+            'starts_at' => $start->copy()->addHour()->format($format), 'ends_at' => $end->copy()->addHour()->format($format),
+            'previous_start' => $shift->starts_at->timestamp, 'previous_end' => $shift->ends_at->timestamp,
+        ];
+        $this->postJson($route.'/'.$id, $revision)->assertOk();
+        $this->postJson($route.'/'.$id, array_replace($revision, ['ends_at' => $end->copy()->addHours(2)->format($format)]))->assertConflict();
+
+        $cashier = $this->loginFor('schedule@test.example', 'long-schedule-password');
+        $this->withToken($cashier)->getJson($route)->assertOk()->assertJsonPath('mine.0.id', $id)->assertJsonCount(0, 'branch');
+        $this->postJson($route.'/'.$id.'/cancel')->assertForbidden();
+        $outside = $this->loginFor('owner2@demo.test', 'local-validation-only');
+        $this->withToken($outside)->postJson($route.'/'.$id.'/cancel')->assertNotFound();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($owner)->postJson($route.'/'.$id.'/cancel')->assertNoContent();
+        $this->postJson($route.'/'.$id.'/cancel')->assertNoContent();
+        $this->assertDatabaseCount('work_shifts', 1);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'staff.shift_cancelled', 'subject_id' => $id]);
+        $this->getJson($route)->assertOk()->assertJsonCount(0, 'branch');
     }
 
     private function loginFor(string $email, string $password): string
